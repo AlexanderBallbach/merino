@@ -9,12 +9,16 @@
     python3 -m merino pg-sign --keys K --realm R -- PSQL_ARGS...
                                                           # sign merino.ledger rows in Postgres (sql/merino.sql);
                                                           # the realm key never enters the database
+    python3 -m merino pg-status --keys K --realm R [--max-age S] -- PSQL_ARGS...
+                                                          # read-only health of that ledger; exit 1 if the chain is
+                                                          # broken or a row has sat unsigned longer than S (3600)
 """
 import argparse
 import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 
 from . import ed25519, ledger, policy, service, store
@@ -62,6 +66,11 @@ def main(argv=None):
     pg.add_argument("--keys", required=True)
     pg.add_argument("--realm", required=True)
     pg.add_argument("psql", nargs="+", help="psql command line, e.g. psql -h host -U user db")
+    ps = sub.add_parser("pg-status")
+    ps.add_argument("--keys", required=True)
+    ps.add_argument("--realm", required=True)
+    ps.add_argument("--max-age", type=int, default=3600, help="seconds a row may wait for its signature")
+    ps.add_argument("psql", nargs="+", help="psql command line, e.g. psql -h host -U user db")
     a = p.parse_args(argv)
 
     if a.cmd == "keygen":
@@ -103,13 +112,12 @@ def main(argv=None):
         return 0 if ok else 1
     elif a.cmd == "pg-sign":
         return pg_sign(a)
+    elif a.cmd == "pg-status":
+        return pg_status(a)
 
 
-def pg_sign(a):
-    """Sign unsigned merino.ledger rows. Every row from seq 1 is re-hashed and its link checked first, so a
-    tampered or forked chain is refused rather than signed: a signature then vouches for the whole history."""
-    seed = seeds(a.keys, [a.realm])[a.realm]
-
+def pg_rows(a):
+    """(psql runner, this realm's quoted name, its ledger rows in seq order)."""
     def psql(sql):
         r = subprocess.run(a.psql + ["-X", "-q", "-At", "-v", "ON_ERROR_STOP=1"], input=sql, text=True,
                            capture_output=True)
@@ -118,20 +126,63 @@ def pg_sign(a):
         return r.stdout
 
     lit = "'" + a.realm.replace("'", "''") + "'"
-    out = psql("select coalesce(json_agg(json_build_object('seq',seq,'prev',prev,'kind',kind,'subject',subject,"
+    out = psql("set default_transaction_read_only=on;\n"
+               "select coalesce(json_agg(json_build_object('seq',seq,'prev',prev,'kind',kind,'subject',subject,"
                "'t',t,'actor',actor,'hash',hash,'sig',sig) order by seq), '[]') from merino.ledger where realm=%s;" % lit)
-    prev, todo = ledger.ZERO, []
-    for i, r in enumerate(json.loads(out)):
+    return psql, lit, json.loads(out)
+
+
+def pg_check(pub, rows):
+    """Re-hash and link every row from seq 1. Returns (unsigned rows, None) or (None, what is wrong)."""
+    prev, unsigned = ledger.ZERO, []
+    for i, r in enumerate(rows):
         e = {k: r[k] for k in ("seq", "prev", "kind", "subject", "t", "actor")}
         if e["seq"] != i + 1 or e["prev"] != prev or ledger.entry_hash(e) != r["hash"]:
-            print("REFUSED: chain broken at seq", e["seq"])
-            return 1
+            return None, "chain broken at seq %d" % e["seq"]
         if r["sig"] is None:
-            todo.append((e["seq"], b64u(ed25519.sign(seed, b"merino-ledger/1\n" + bytes.fromhex(r["hash"])))))
-        elif not ledger.verify_receipt(ed25519.public_key(seed), {"entry": e, "hash": r["hash"], "sig": r["sig"]}):
-            print("REFUSED: bad existing signature at seq", e["seq"])
-            return 1
+            unsigned.append(r)
+        elif not ledger.verify_receipt(pub, {"entry": e, "hash": r["hash"], "sig": r["sig"]}):
+            return None, "bad existing signature at seq %d" % e["seq"]
         prev = r["hash"]
+    return unsigned, None
+
+
+def pg_verdict(realm, rows, unsigned, max_age, now):
+    """One-line status + exit code. The oldest unsigned row shows the signer has stopped, a quiet ledger does not."""
+    if not rows:
+        return "ok %s: 0 rows, nothing to sign yet" % realm, 0
+    line = "%s: %d rows, head %s, %d unsigned" % (realm, len(rows), rows[-1]["hash"][:12], len(unsigned))
+    if unsigned:   # ledger t is unix minutes (SPEC 5), floored to the realm's granularity, so age reads high by up to that
+        age = now - unsigned[0]["t"] * 60
+        line += ", oldest %d s" % age
+        if age > max_age:
+            return "STALE " + line, 1
+    return "ok " + line, 0
+
+
+def pg_status(a):
+    """Read-only: nothing here writes, and the seed is only used for its public key."""
+    pub = ed25519.public_key(seeds(a.keys, [a.realm])[a.realm])
+    _, _, rows = pg_rows(a)
+    unsigned, err = pg_check(pub, rows)
+    if err:
+        print("BROKEN", a.realm + ":", err)
+        return 1
+    line, rc = pg_verdict(a.realm, rows, unsigned, a.max_age, int(time.time()))
+    print(line)
+    return rc
+
+
+def pg_sign(a):
+    """Sign unsigned merino.ledger rows. Every row from seq 1 is re-hashed and its link checked first, so a
+    tampered or forked chain is refused rather than signed: a signature then vouches for the whole history."""
+    seed = seeds(a.keys, [a.realm])[a.realm]
+    psql, lit, rows = pg_rows(a)
+    unsigned, err = pg_check(ed25519.public_key(seed), rows)
+    if err:
+        print("REFUSED:", err)
+        return 1
+    todo = [(r["seq"], b64u(ed25519.sign(seed, b"merino-ledger/1\n" + bytes.fromhex(r["hash"])))) for r in unsigned]
     if todo:
         psql("begin;\n" + "".join("update merino.ledger set sig='%s' where realm=%s and seq=%d and sig is null;\n"
                                    % (sig, lit, seq) for seq, sig in todo) + "commit;\n")

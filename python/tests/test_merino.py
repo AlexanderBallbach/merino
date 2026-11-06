@@ -8,6 +8,7 @@ import threading
 import unittest
 import urllib.request
 
+from merino import __main__ as cli
 from merino import c14n, ed25519, envelope, geo, ledger, media, policy, store, timeq
 from merino.envelope import Reject
 from merino.ratelimit import Limiter
@@ -392,6 +393,63 @@ class Http(ServerBase):
             socket.getaddrinfo = gai
             httpd.shutdown()
             httpd.server_close()
+
+
+class PgLedger(unittest.TestCase):
+    SEED = bytes(range(32))
+
+    def chain(self, n, signed=True, t=NOW // 60):   # t is unix minutes (SPEC 5)
+        rows, prev = [], ledger.ZERO
+        for seq in range(1, n + 1):
+            e = {"seq": seq, "prev": prev, "kind": "report", "subject": "a" * 64, "t": t, "actor": "key"}
+            h = ledger.entry_hash(e)
+            sig = envelope.b64u(ed25519.sign(self.SEED, b"merino-ledger/1\n" + bytes.fromhex(h))) if signed else None
+            rows.append(dict(e, hash=h, sig=sig))
+            prev = h
+        return rows
+
+    def pub(self):
+        return ed25519.public_key(self.SEED)
+
+    def test_clean_chain(self):
+        self.assertEqual(cli.pg_check(self.pub(), self.chain(3)), ([], None))
+
+    def test_unsigned_rows_are_listed(self):
+        rows = self.chain(3)
+        rows[2]["sig"] = None
+        unsigned, err = cli.pg_check(self.pub(), rows)
+        self.assertIsNone(err)
+        self.assertEqual([r["seq"] for r in unsigned], [3])
+
+    def test_tampered_row(self):
+        rows = self.chain(3)
+        rows[1]["subject"] = "b" * 64
+        self.assertEqual(cli.pg_check(self.pub(), rows), (None, "chain broken at seq 2"))
+
+    def test_missing_row(self):
+        rows = self.chain(3)
+        del rows[1]
+        self.assertEqual(cli.pg_check(self.pub(), rows), (None, "chain broken at seq 3"))
+
+    def test_foreign_signature(self):
+        rows = self.chain(2)
+        rows[1]["sig"] = envelope.b64u(ed25519.sign(bytes(32), b"merino-ledger/1\n" + bytes.fromhex(rows[1]["hash"])))
+        self.assertEqual(cli.pg_check(self.pub(), rows), (None, "bad existing signature at seq 2"))
+
+    def test_empty_is_ok(self):
+        self.assertEqual(cli.pg_verdict("aether", [], [], 3600, NOW), ("ok aether: 0 rows, nothing to sign yet", 0))
+
+    def test_quiet_signed_ledger_is_ok_however_old(self):
+        rows = self.chain(2, t=NOW // 60 - 10 ** 6)
+        self.assertEqual(cli.pg_verdict("aether", rows, [], 3600, NOW)[1], 0)
+
+    def test_fresh_unsigned_is_ok_old_unsigned_is_stale(self):
+        rows = self.chain(2, signed=False, t=(NOW - 600) // 60)
+        self.assertEqual(cli.pg_verdict("aether", rows, rows, 3600, NOW)[1], 0)
+        self.assertIn("oldest 600 s", cli.pg_verdict("aether", rows, rows, 3600, NOW - NOW % 60)[0])
+        line, rc = cli.pg_verdict("aether", rows, rows, 300, NOW)
+        self.assertEqual(rc, 1)
+        self.assertTrue(line.startswith("STALE aether: 2 rows"))
 
 
 if __name__ == "__main__":

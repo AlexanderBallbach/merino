@@ -75,9 +75,15 @@ does not link. Unsigned rows can sit for up to 15 minutes. Check:
 
 ```
 systemctl status merino-pg-sign.timer
-ssh 192.168.1.93 "pct exec 103 -- docker exec supabase-db psql -U postgres -c \
-  \"select count(*), count(sig), max(seq) from merino.ledger where realm='aether'\""
+python3 -m merino pg-status --keys /root/.credentials/merino --realm aether -- \
+  ssh -o BatchMode=yes 192.168.1.93 pct exec 103 -- docker exec -i supabase-db psql -U postgres -d postgres
 ```
+
+`pg-status` runs in a read-only transaction and uses the seed only for its public
+key. It makes the same whole-chain and signature check as the signer and prints one
+line: `ok aether: …`, `STALE aether: …` (a row unsigned longer than `--max-age`,
+default 3600 s, so the signer has stopped) or `BROKEN aether: …`. Exit 1 on the last
+two. A quiet ledger is healthy: age only counts against unsigned rows.
 
 ### Applying/updating the SQL
 
@@ -110,6 +116,7 @@ WHEN (old.x IS DISTINCT FROM new.x)` trigger.
 | Public chain | `python3 -m merino audit https://app.liftcharge.co/api/merino liftcharge --ipv4` | `ok N entries, head …` |
 | Service | `ssh 192.168.1.184 systemctl is-active lcmerino lcmerino-purge.timer` | active/active |
 | Aether signer | `systemctl list-timers merino-pg-sign.timer` (CT109) | next run within 15 min |
+| Aether chain | `python3 -m merino pg-status …` (section 2) | `ok aether: N rows…` |
 | Deployed = repo | `diff -r python/merino` vs `/opt/merino/merino` | no output |
 | Tests | `cd python && python3 -m unittest discover -s tests` | all pass |
 
