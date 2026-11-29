@@ -206,6 +206,29 @@ class Server(ServerBase):
                 self.srv.submit(wire)
             self.assertEqual(cm.exception.code, code)
 
+    def test_lc_sizes(self):
+        ok = [{"type": "Hail", "magnitude": "1.75 in", "hail_in100": 175},
+              {"type": "Damaging wind", "wind_mph": 60, "wind_meas": False},
+              {"type": "Hail + Damaging wind", "hail_in100": 100, "wind_mph": 70, "wind_meas": True}]
+        for b in ok:
+            self.assertIsNone(policy.lc_body("report", b), b)
+        bad = [({"type": "Hail", "hail_in100": 1.75}, "body.hail_in100"),
+               ({"type": "Hail", "hail_in100": True}, "body.hail_in100"),
+               ({"type": "Hail", "hail_in100": 0}, "body.hail_in100"),
+               ({"type": "Hail", "hail_in100": 5000}, "body.hail_in100"),
+               ({"type": "Damaging wind", "wind_mph": "60"}, "body.wind_mph"),
+               ({"type": "Damaging wind", "wind_meas": True}, "body.wind_meas"),
+               ({"type": "Damaging wind", "wind_mph": 60, "wind_meas": 1}, "body.wind_meas"),
+               ({"type": "Hail", "size": 1}, "body.type")]
+        for b, code in bad:
+            self.assertEqual(policy.lc_body("report", b), code, b)
+        seed = os.urandom(32)
+        w = envelope.build("liftcharge", "report", seed, self.t, geo.reduce_point(44985072, -93214144, 1000),
+                           {"type": "Hail", "magnitude": "1.75 in / 44 mm (golf ball)", "hail_in100": 175})
+        h = self.srv.submit(w, "1.2.3.4")["hash"]
+        items = self.srv.query("liftcharge", (44_000_000, -94_000_000, 46_000_000, -93_000_000))
+        self.assertEqual([i["wire"]["env"]["body"]["hail_in100"] for i in items if i["hash"] == h], [175])
+
     def test_delete_needs_owner_and_erases(self):
         seed, w = self.report()
         h = self.srv.submit(w)["hash"]

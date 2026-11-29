@@ -32,15 +32,27 @@ def lc_types(t):
     return 1 <= len(parts) <= 3 and len(set(parts)) == len(parts) and all(x in LC_TYPES for x in parts)
 
 
+# Optional structured sizes (added 2026-11-29, additive): hail in hundredths of an inch, wind in mph, and whether
+# the wind was measured (true) or estimated (false). "magnitude" keeps the human text for older readers.
+LC_SIZES = {"hail_in100": (1, 1000), "wind_mph": (1, 300)}
+LC_KEYS = {"type", "magnitude", "notes", "wind_meas", *LC_SIZES}
+
+
 def lc_body(kind, b):
     if kind in ("delete", "flag", "confirm"):
         return None if b is None or (isinstance(b, dict) and set(b) <= {"fh", "scope"}) else "body"
     if kind != "report" or not isinstance(b, dict):
         return "kind"
-    if not set(b) <= {"type", "magnitude", "notes"} or not lc_types(b.get("type")):
+    if not set(b) <= LC_KEYS or not lc_types(b.get("type")):
         return "body.type"
     if not _str(b.get("magnitude", ""), 40) or not _str(b.get("notes", ""), 500):
         return "body.text"
+    for k, (lo, hi) in LC_SIZES.items():
+        v = b.get(k)
+        if k in b and (isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi):
+            return "body." + k
+    if "wind_meas" in b and (not isinstance(b["wind_meas"], bool) or "wind_mph" not in b):
+        return "body.wind_meas"
     return None
 
 

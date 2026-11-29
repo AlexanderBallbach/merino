@@ -208,6 +208,11 @@ check the hash and then check the bytes are clean; it never rewrites them
   target, must be signed by the target's key, and must carry the target's exact
   `geo` (4.7).
 - `delete` body may be `{"scope": "disclosure"}` to revoke only a disclosure.
+- Bodies are realm policy (`policy.py`). The `liftcharge` report body is `type`,
+  optional `magnitude` (text, 40) and `notes` (500), plus optional structured sizes
+  (2026-11-29): `hail_in100` (int, hundredths of an inch, 1..1000), `wind_mph`
+  (int, 1..300) and `wind_meas` (bool, only with `wind_mph`: measured vs estimated).
+  Readers should prefer the numbers and fall back to the text for older reports.
 - `flag` / `confirm` body is `{"fh": sha256(install_secret ‖ target hash)}`,
   computed on the device, so the server can de-duplicate one install's marks on
   one item without ever seeing an install id, and marks on different items are
