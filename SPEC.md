@@ -164,6 +164,30 @@ supersede: a supersede whose `geo` differs from its target's is rejected
 (`geo`/`placed`). Text, status and media may be edited; to move something,
 delete it and place it again, which leaves both facts in the ledger.
 
+### 4.8 Live tier (opt-in, per realm)
+
+Separate from the anonymous `town` presence (section 9), and only in a realm
+that sets `presence_live` (the shipped `liftcharge` realm does; `aether` does
+not). A signed-in person shares where they are while out, so others can see
+which road they are on:
+
+- **Identity is the host's job.** The app's own server authenticates the
+  account and hands the engine an opaque id and a display name. Merino keeps no
+  account data for this tier.
+- **Reduced on the device.** A point must already be a `block` (100 m) cell
+  centre. A heading is a multiple of 10°, a speed a multiple of 5 mph, and both
+  are optional. The fix itself is never sent.
+- **Hiding is decided on the device.** Each saved place gets a secret zone,
+  snapped to a fixed grid, with a buffer drawn again on every trip. Nothing
+  about a zone is sent. "Hidden" with no county is the same as stop: the point
+  is deleted at once. "Hidden" with a county the person chose keeps only their
+  name and that county.
+- **Kept:** in memory only, the latest entry per person, for 15 minutes after
+  its last update, keyed by an HMAC under a process secret that is never
+  written. Stop, sign-out and the end of a session delete it at once.
+- **Seen by** signed-in people of the same realm only, never by the public.
+  Points are rate limited per person. Hide and stop never are.
+
 ## 5. Time reduction
 
 Times are integer **unix minutes**, floored to the realm's granularity
@@ -289,6 +313,7 @@ the operator's name.
 | Accounts (opt-in) | HMAC of email / OAuth subject, report links the user chose | Plain emails used only for sign-in |
 | Disclosures (opt-in contact details for an agency) | Until revoked; never in a public response | Anything the user did not type |
 | Live presence (opt-in) | `town` cell sent already snapped, in memory only, 15 minutes; visible only to others who are sharing | History, the fix itself |
+| Live tier (opt-in, realm `presence_live`, 4.8) | Display name + `block` cell sent already snapped, heading/speed rounded, or a county the person chose; in memory only, 15 minutes; visible to signed-in people of the realm | History, the fix itself, anything about hidden zones |
 | Access logs | Method, path without query, status | Client IP, query strings |
 
 ## 10. Conformance

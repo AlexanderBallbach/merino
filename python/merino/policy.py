@@ -22,6 +22,7 @@ class Realm:
                                                 "flag": (60, 3600)})
     keep_path_time: bool = True
     media_days: dict = field(default_factory=dict)   # mime -> days the bytes are kept (the envelope keeps the hash)
+    presence_live: bool = False            # live tier (live.py, SPEC 4.8): signed-in road-level sharing; off by default
 
 
 # --- LiftCharge / Storm Spotter -------------------------------------------------
@@ -67,7 +68,7 @@ LC_RATE = {"submit": (240, 3600), "change": (240, 3600), "media": (480, 3600), "
 LIFTCHARGE = Realm("liftcharge", time_gran=5, body=lc_body, media_max=20_000_000,
                    media_days={"image/jpeg": 30, "image/png": 30, "video/mp4": 14},
                    min_prec={"report": 1, "path": 1, "polygon": 1},
-                   retention_days=90, rate=LC_RATE)
+                   retention_days=90, rate=LC_RATE, presence_live=True)
 
 
 # --- Aether Guild Atlas / Field Companion ----------------------------------------

@@ -59,7 +59,9 @@ One file, `/var/lib/merino/merino.db` (WAL), plus a media directory.
 
 Not in SQLite at all: rate-limit state and live presence are **in memory only**
 (rate limits keyed by an HMAC whose secret rotates daily and is never written
-to disk; presence is a pre-snapped `town` cell with a 15-minute TTL). Limits
+to disk; presence is a pre-snapped `town` cell with a 15-minute TTL; the live
+tier in `live.py` is a pre-snapped `block` cell, also 15 minutes, held by the
+host process that authenticates the account). Limits
 count per client address, with every IPv6 /64 counted as one address (a phone
 gets a whole /64, so a full v6 address would be no limit). Each realm has four
 buckets: `submit` (new items), `change` (edits and deletes of your own items,
@@ -144,6 +146,7 @@ endorsed. The ledger is public and holds hashes only.
 | **Flag / confirm** | Throwaway key, `fh` computed locally | De-duplicate by `fh`; ≥3 flags auto-hide |
 | **Disclose** | Contact details signed with the item key | Stored privately; revoked by `delete` with scope `disclosure` |
 | **Presence** (opt-in) | Sends `town`-snapped cell + a token | In memory, 15 min; visible only to others who are sharing |
+| **Live tier** (opt-in, `presence_live` realms) | Signed-in person sends a `block`-snapped point, heading/10°, speed/5 mph, or `hidden` (+ a county they chose); hides near saved places on the device | `live.Live` in the host's process (LiftCharge: `lcspotter`, `/api/spotter/live`), which checks the account first; memory only, 15 min, delete on stop/hide; listed to signed-in people only. No route in `service.py`, since Merino has no accounts |
 | **Lookup relay** (opt-in) | Rewrites third-party weather/geocoding/map requests to `/px/<host>/…` on `app.liftcharge.co` (CT100 → CT139 nginx) or the Atlas vhost (CT100) | Fixed allow-list of upstream hosts, others 404; no client headers forwarded, fixed User-Agent, Set-Cookie dropped, `access_log off`. Hides the phone from those providers; Merino itself does not depend on it |
 | **Moderate** | — | `merino moderate HASH hide\|unhide\|delete OPERATOR`; always ledgered with the operator name |
 | **Retention** | — | Hourly `merino purge`: items past `retention_days` → `expire`; media past its per-mime days removed (envelope keeps the hash) |

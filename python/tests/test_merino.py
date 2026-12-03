@@ -9,7 +9,7 @@ import unittest
 import urllib.request
 
 from merino import __main__ as cli
-from merino import c14n, ed25519, envelope, geo, ledger, media, policy, store, timeq
+from merino import c14n, ed25519, envelope, geo, ledger, live, media, policy, store, timeq
 from merino.envelope import Reject
 from merino.ratelimit import Limiter, net_key
 
@@ -417,6 +417,95 @@ class Server(ServerBase):
         self.assertEqual(self.srv.media_bytes(sha), ("image/jpeg", jpg))
         os.remove(self.srv._media_path(sha))
         self.assertIsNone(self.srv.media_bytes(sha))
+
+
+class LiveTier(unittest.TestCase):
+    """SPEC 4.8: signed-in road-level sharing, memory only, block grid, realm opt-in."""
+    def setUp(self):
+        self.clock = Clock()
+        self.lv = live.Live(policy.REALMS, clock=self.clock)
+        self.pt = geo.snap(44985072, -93214144, geo.LEVELS["block"])
+
+    def test_realm_opt_in(self):
+        self.assertTrue(policy.LIFTCHARGE.presence_live)
+        self.assertFalse(policy.AETHER.presence_live)
+        for r in ("aether", "nope"):
+            with self.assertRaises(Reject):
+                self.lv.point(r, "a", "Ann", *self.pt)
+            with self.assertRaises(Reject):
+                self.lv.list(r, "a")
+
+    def test_only_reduced_points(self):
+        with self.assertRaises(Reject):                               # the raw fix
+            self.lv.point("liftcharge", "a", "Ann", 44985072, -93214144)
+        with self.assertRaises(Reject):                               # a 1 m cell is not on the 100 m grid
+            self.lv.point("liftcharge", "a", "Ann", *geo.snap(44985072, -93214144, 1))
+        for hdg in (5, 360, -10, True, 90.0, "90"):
+            with self.assertRaises(Reject):
+                self.lv.point("liftcharge", "b%r" % (hdg,), "Ann", *self.pt, hdg=hdg)
+        for mph in (3, -5, 205, False, 10.0):
+            with self.assertRaises(Reject):
+                self.lv.point("liftcharge", "c%r" % (mph,), "Ann", *self.pt, mph=mph)
+        for name in ("", "  ", "x" * 41, 7, None):
+            with self.assertRaises(Reject):
+                self.lv.point("liftcharge", "d%r" % (name,), name, *self.pt)
+        self.assertEqual(self.lv.point("liftcharge", "a", "Ann", *self.pt, hdg=350, mph=200), self.pt)
+
+    def test_list_newest_first_self_left_out_and_ttl(self):
+        self.lv.point("liftcharge", "a", "Ann", *self.pt, hdg=90, mph=45)
+        self.clock.t += 60
+        self.lv.point("liftcharge", "b", " Bo\x07b  ", *self.pt)
+        got = self.lv.list("liftcharge", "a")
+        self.assertEqual(got, {"points": [["Bob", self.pt[0], self.pt[1], None, None, 0]], "county": []})
+        got = self.lv.list("liftcharge", "zz")
+        self.assertEqual([r[0] for r in got["points"]], ["Bob", "Ann"])
+        self.assertEqual(got["points"][1][3:], [90, 45, 60])
+        self.clock.t += live.LIVE_TTL_S + 1 - 60                        # Ann expires, Bob is 15 min old exactly
+        self.assertEqual([r[0] for r in self.lv.list("liftcharge", "zz")["points"]], ["Bob"])
+        self.clock.t += 60
+        self.assertEqual(self.lv.list("liftcharge", "zz"), {"points": [], "county": []})
+        self.assertEqual(self.lv.count("liftcharge"), 0)
+
+    def test_hide_without_county_is_stop_with_county_shows_only_that(self):
+        self.lv.point("liftcharge", "a", "Ann", *self.pt, hdg=10, mph=5)
+        self.lv.hide("liftcharge", "a", "Ann")
+        self.assertEqual(self.lv.list("liftcharge", "zz"), {"points": [], "county": []})
+        self.clock.t += 30
+        self.lv.point("liftcharge", "a", "Ann", *self.pt)
+        self.lv.hide("liftcharge", "a", "Ann", "Dakota County, MN")
+        self.assertEqual(self.lv.list("liftcharge", "zz"), {"points": [], "county": [["Ann", "Dakota County, MN", 0]]})
+        for bad in ("", "x" * 49, 12):
+            with self.assertRaises(Reject):
+                self.lv.hide("liftcharge", "a", "Ann", bad)
+        self.lv.stop("liftcharge", "a")
+        self.assertEqual(self.lv.count("liftcharge"), 0)
+
+    def test_points_rate_limited_but_hide_and_stop_never(self):
+        self.lv.point("liftcharge", "a", "Ann", *self.pt)
+        with self.assertRaises(Reject) as e:
+            self.lv.point("liftcharge", "a", "Ann", *self.pt)
+        self.assertEqual(e.exception.code, "rate")
+        for _ in range(50):
+            self.lv.hide("liftcharge", "a", "Ann", "Somewhere")
+            self.lv.stop("liftcharge", "a")
+        self.clock.t += live.POINT_EVERY_S
+        self.lv.point("liftcharge", "a", "Ann", *self.pt)
+        self.lv.point("liftcharge", "b", "Bob", *self.pt)            # per ident, not global
+
+    def test_memory_only_and_bounded(self):
+        self.lv.point("liftcharge", "LC-QWERTY12", "Ann", *self.pt)
+        self.assertNotIn(b"LC-QWERTY12", b"".join(self.lv._held))     # keyed by HMAC, not the ident
+        old = live.LIVE_HELD_MAX
+        live.LIVE_HELD_MAX = 2
+        try:
+            self.lv.point("liftcharge", "b", "Bob", *self.pt)
+            with self.assertRaises(Reject):
+                self.lv.point("liftcharge", "c", "Cy", *self.pt)
+            self.clock.t += live.POINT_EVERY_S
+            self.lv.point("liftcharge", "LC-QWERTY12", "Ann", *self.pt)   # an existing sharer can still update
+        finally:
+            live.LIVE_HELD_MAX = old
+        self.assertEqual(len(self.lv.list("liftcharge", None, limit=1)["points"]), 1)
 
 
 class Limits(unittest.TestCase):
