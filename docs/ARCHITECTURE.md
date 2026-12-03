@@ -59,7 +59,18 @@ One file, `/var/lib/merino/merino.db` (WAL), plus a media directory.
 
 Not in SQLite at all: rate-limit state and live presence are **in memory only**
 (rate limits keyed by an HMAC whose secret rotates daily and is never written
-to disk; presence is a pre-snapped `town` cell with a 15-minute TTL).
+to disk; presence is a pre-snapped `town` cell with a 15-minute TTL). Limits
+count per client address, with every IPv6 /64 counted as one address (a phone
+gets a whole /64, so a full v6 address would be no limit). Each realm has four
+buckets: `submit` (new items), `change` (edits and deletes of your own items,
+so tidying never costs a new report), `media` and `flag` (flags + confirms).
+The LiftCharge realm's `submit` ceiling is 240/h, because carriers put many
+phones behind one IPv4 address and an outbreak is when they all report.
+
+Reads share the single SQLite connection with writes and take the same lock.
+Media bytes are served `Cache-Control: private, max-age=3600`: a hidden or
+deleted item's photo must stop being served, so no shared cache may keep it.
+An unexpected error answers 500 `{"error":"server"}` with no detail.
 
 ### Item lifecycle
 

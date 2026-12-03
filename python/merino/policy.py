@@ -16,7 +16,10 @@ class Realm:
     retention_days: int = 0                # 0 = keep until deleted
     media_max: int = 25 * 1024 * 1024
     media_per_item: int = 4
-    rate: dict = field(default_factory=lambda: {"submit": (30, 3600), "media": (60, 3600), "flag": (60, 3600)})
+    # Per client address (an IPv6 /64 counts as one address). "change" = edits (supersede) and deletes, kept out of
+    # "submit" so tidying your own reports never costs a new one.
+    rate: dict = field(default_factory=lambda: {"submit": (30, 3600), "change": (60, 3600), "media": (60, 3600),
+                                                "flag": (60, 3600)})
     keep_path_time: bool = True
     media_days: dict = field(default_factory=dict)   # mime -> days the bytes are kept (the envelope keeps the hash)
 
@@ -56,10 +59,15 @@ def lc_body(kind, b):
     return None
 
 
+# Rates (2026-12-03): carriers put many phones behind one IPv4 address, and an outbreak is exactly when they all
+# report at once, so the per-address ceiling sits far above one person's use. The tighter fences are per spotter
+# account (sending needs one) and nginx's 20 a minute per address in front.
+LC_RATE = {"submit": (240, 3600), "change": (240, 3600), "media": (480, 3600), "flag": (60, 3600)}
+
 LIFTCHARGE = Realm("liftcharge", time_gran=5, body=lc_body, media_max=20_000_000,
                    media_days={"image/jpeg": 30, "image/png": 30, "video/mp4": 14},
                    min_prec={"report": 1, "path": 1, "polygon": 1},
-                   retention_days=90)
+                   retention_days=90, rate=LC_RATE)
 
 
 # --- Aether Guild Atlas / Field Companion ----------------------------------------

@@ -10,7 +10,7 @@ import time
 
 from . import c14n, ed25519, geo, ledger, media as mediamod, timeq
 from .envelope import HEX64, GEO_KINDS, Reject, b64u, open_wire, unb64u
-from .ratelimit import Limiter
+from .ratelimit import Limiter, net_key
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS m_items(
@@ -32,6 +32,16 @@ CREATE TABLE IF NOT EXISTS m_disclosures(subject TEXT PRIMARY KEY, realm TEXT NO
 """
 DISCLOSE_DOMAIN = b"merino-disclose/1\n"
 PRESENCE_TTL_S = 15 * 60
+
+
+def _locked(fn):
+    """Reads share the writer's one SQLite connection, so they take the same lock: a read that lands mid-write would
+    otherwise run inside that write's transaction, and a rollback could abort it."""
+    def wrap(self, *a, **k):
+        with self.lock:
+            return fn(self, *a, **k)
+    wrap.__name__, wrap.__doc__ = fn.__name__, fn.__doc__
+    return wrap
 
 
 def ident_hmac(secret, s):
@@ -63,9 +73,18 @@ class Server:
         return ed25519.public_key(self.seeds[realm])
 
     def _limit(self, realm, what, ident):
-        n, win = realm.rate[what]
-        if ident and self.limiter.hit("%s:%s:%s" % (realm.name, what, ident), n, win):
+        n, win = realm.rate.get(what) or realm.rate["submit"]   # a realm written before "change" existed
+        if ident and self.limiter.hit("%s:%s:%s" % (realm.name, what, net_key(ident)), n, win):
             raise Reject("rate")
+
+    @staticmethod
+    def _bucket(env):
+        k = env["kind"]
+        if k in ("flag", "confirm"):
+            return "flag"
+        if k == "delete" or "ref" in env:   # deletes and edits of your own report
+            return "change"
+        return "submit"
 
     def _append(self, realm, kind, subject, actor):
         return ledger.append(self.c, realm, self.seeds[realm], kind, subject,
@@ -103,7 +122,7 @@ class Server:
         if realm is None or env["realm"] not in self.seeds:
             raise Reject("realm")
         kind = env["kind"]
-        self._limit(realm, "flag" if kind in ("flag", "confirm") else "submit", ident)
+        self._limit(realm, self._bucket(env), ident)
         err = realm.body(kind, env.get("body"))
         if err:
             raise Reject("body", err)
@@ -210,6 +229,7 @@ class Server:
             self.c.execute("UPDATE m_media SET state=1, stored=? WHERE sha256=? AND state=0", (self.now_min(), sha))
             return True
 
+    @_locked
     def get_media(self, sha):
         """(mime, path) if the bytes belong to a visible item, else None."""
         if not HEX64.match(sha or ""):
@@ -217,6 +237,19 @@ class Server:
         r = self.c.execute("SELECT m.mime FROM m_media m JOIN m_items i ON i.hash=m.item WHERE m.sha256=? AND m.state=1 "
                            "AND i.status='visible' LIMIT 1", (sha,)).fetchone()
         return (r[0], self._media_path(sha)) if r else None
+
+    @_locked
+    def media_bytes(self, sha):
+        """(mime, bytes) if the bytes belong to a visible item and are on disk, else None. Read under the lock, so
+        a purge or delete cannot remove the file between the check and the read."""
+        r = self.get_media(sha)
+        if not r:
+            return None
+        try:
+            with open(r[1], "rb") as f:
+                return r[0], f.read()
+        except FileNotFoundError:
+            return None
 
     # ---- disclosures ---------------------------------------------------------------
     def disclose(self, subject, data, sig):
@@ -238,6 +271,7 @@ class Server:
                            (subject, it["realm"], json.dumps(data), self.now_min()))
             return True
 
+    @_locked
     def disclosures(self, realm, since_min=0):
         """Operator-only export (e.g. forwarding a report to the NWS). Not for any public endpoint."""
         q = ("SELECT d.subject, d.data, i.wire FROM m_disclosures d JOIN m_items i ON i.hash=d.subject "
@@ -294,6 +328,7 @@ class Server:
         return n
 
     # ---- reads -------------------------------------------------------------------------
+    @_locked
     def query(self, realm, bbox=None, since_min=None, kinds=None, limit=500):
         """Public feed. bbox = (s, w, n, e) in microdegrees. Hidden/superseded/deleted items are not returned."""
         q = "SELECT hash, seq, wire FROM m_items WHERE realm=? AND status='visible'"
@@ -317,6 +352,7 @@ class Server:
                         "confirms": marks.get("confirm", 0), "media": ready})
         return out
 
+    @_locked
     def get(self, h):
         it = self._item(h)
         if it is None:
@@ -325,14 +361,17 @@ class Server:
         return {"hash": h, "status": it["status"], "wire": json.loads(it["wire"]) if it["wire"] and it["status"] == "visible" else None,
                 "flags": marks.get("flag", 0), "confirms": marks.get("confirm", 0)}
 
+    @_locked
     def receipt(self, realm, h):
         r = self.c.execute("SELECT seq FROM m_ledger WHERE realm=? AND subject=? ORDER BY seq", (realm, h)).fetchall()
         return [ledger.rows(self.c, realm, s, s)[0] for (s,) in r]
 
+    @_locked
     def head(self, realm):
         last = self.c.execute("SELECT MAX(seq) FROM m_ledger WHERE realm=?", (realm,)).fetchone()[0]
         return {"realm": realm, "pub": b64u(self.pub(realm)), "head": ledger.rows(self.c, realm, last, last)[0] if last else None}
 
+    @_locked
     def ledger(self, realm, start=1, limit=1000):
         return ledger.rows(self.c, realm, start, limit=min(limit, 5000))
 

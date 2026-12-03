@@ -11,7 +11,7 @@ import urllib.request
 from merino import __main__ as cli
 from merino import c14n, ed25519, envelope, geo, ledger, media, policy, store, timeq
 from merino.envelope import Reject
-from merino.ratelimit import Limiter
+from merino.ratelimit import Limiter, net_key
 
 NOW = 1_790_000_000  # a fixed clock (unix s)
 
@@ -348,13 +348,87 @@ class Server(ServerBase):
         self.assertRaisesRegex(Reject, "body", self.srv.submit, bad)
 
     def test_rate_limit(self):
-        for _ in range(30):
+        n = policy.LIFTCHARGE.rate["submit"][0]
+        self.assertGreaterEqual(n, 200)   # many phones share one carrier address in an outbreak (Duet #12 D2)
+        for _ in range(n):
             self.srv.submit(self.report()[1], "9.9.9.9")
         self.assertRaisesRegex(Reject, "rate", self.srv.submit, self.report()[1], "9.9.9.9")
         self.srv.submit(self.report()[1], "8.8.8.8")
 
+    def test_edits_and_deletes_have_their_own_bucket(self):
+        lc = policy.LIFTCHARGE
+        old = lc.rate
+        lc.rate = {"submit": (2, 3600), "change": (3, 3600), "media": (10, 3600), "flag": (10, 3600)}
+        try:
+            seed, w = self.report()
+            h = self.srv.submit(w, "9.9.9.9")["hash"]
+            self.srv.submit(self.report()[1], "9.9.9.9")          # submit bucket now full
+            self.assertRaisesRegex(Reject, "rate", self.srv.submit, self.report()[1], "9.9.9.9")
+            _, w2 = self.report(seed=seed, ref=h, typ="Tornado")   # an edit still goes through
+            h2 = self.srv.submit(w2, "9.9.9.9")["hash"]
+            self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, ref=h2), "9.9.9.9")
+            self.assertEqual(self.srv.get(h2)["status"], "deleted")
+        finally:
+            lc.rate = old
+
+    def test_realm_without_change_bucket_falls_back(self):
+        lc = policy.LIFTCHARGE
+        old = lc.rate
+        lc.rate = {"submit": (1, 3600), "media": (10, 3600), "flag": (10, 3600)}
+        try:
+            seed, w = self.report()
+            h = self.srv.submit(w, "9.9.9.9")["hash"]
+            self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, ref=h), "9.9.9.9")
+        finally:
+            lc.rate = old
+
+    def test_ipv6_counts_per_64(self):
+        lc = policy.LIFTCHARGE
+        old = lc.rate
+        lc.rate = dict(old, submit=(2, 3600))
+        try:
+            self.srv.submit(self.report()[1], "2001:db8:1:2::1")
+            self.srv.submit(self.report()[1], "2001:db8:1:2:ffff::9")
+            self.assertRaisesRegex(Reject, "rate", self.srv.submit, self.report()[1], "2001:db8:1:2:abcd::7")
+            self.srv.submit(self.report()[1], "2001:db8:1:3::1")   # the next /64 is someone else
+        finally:
+            lc.rate = old
+
+    def test_reads_wait_for_a_write(self):
+        seed, w = self.report()
+        self.srv.submit(w)
+        got = []
+        with self.srv.lock:
+            self.srv.c.execute("BEGIN IMMEDIATE")
+            t = threading.Thread(target=lambda: got.append(len(self.srv.query("liftcharge"))))
+            t.start()
+            t.join(0.3)
+            self.assertTrue(t.is_alive())   # blocked on the lock, not reading inside our transaction
+            self.srv.c.execute("ROLLBACK")
+        t.join(5)
+        self.assertEqual(got, [1])
+
+    def test_media_bytes_gone_file(self):
+        jpg = make_jpeg()
+        _, w = self.report(media_=[envelope.media_entry(jpg, "image/jpeg")])
+        self.srv.submit(w)
+        sha = hashlib.sha256(jpg).hexdigest()
+        self.srv.put_media(sha, jpg)
+        self.assertEqual(self.srv.media_bytes(sha), ("image/jpeg", jpg))
+        os.remove(self.srv._media_path(sha))
+        self.assertIsNone(self.srv.media_bytes(sha))
+
 
 class Limits(unittest.TestCase):
+    def test_net_key(self):
+        self.assertEqual(net_key("1.2.3.4"), "1.2.3.4")
+        self.assertEqual(net_key("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64")
+        self.assertEqual(net_key("2001:DB8:1:2::9"), "2001:db8:1:2::/64")
+        self.assertEqual(net_key("::ffff:1.2.3.4"), "1.2.3.4")
+        self.assertEqual(net_key("fe80::1%eth0"), "fe80::/64")
+        self.assertEqual(net_key("not-an-ip"), "not-an-ip")
+        self.assertEqual(net_key(None), "")
+
     def test_rotation_forgets(self):
         c = Clock()
         lim = Limiter(c)
@@ -378,7 +452,19 @@ class Http(ServerBase):
             out = json.load(urllib.request.urlopen(req))
             sha = hashlib.sha256(jpg).hexdigest()
             urllib.request.urlopen(urllib.request.Request(base + "/v1/media/" + sha, jpg, method="PUT"))
-            self.assertEqual(urllib.request.urlopen(base + "/v1/media/" + sha).read(), jpg)
+            r = urllib.request.urlopen(base + "/v1/media/" + sha)
+            self.assertEqual(r.read(), jpg)
+            self.assertEqual(r.headers["Cache-Control"], "private, max-age=3600")   # no shared cache (Duet #12 D3)
+            os.remove(self.srv._media_path(sha))   # purged between check and read: 404, not a dropped connection
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(base + "/v1/media/" + sha)
+            self.assertEqual(cm.exception.code, 404)
+            real = self.srv.query
+            self.srv.query = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(base + "/v1/liftcharge/items")
+            self.assertEqual((cm.exception.code, json.load(cm.exception)), (500, {"error": "server"}))
+            self.srv.query = real
             items = json.load(urllib.request.urlopen(base + "/v1/liftcharge/items"))["items"]
             self.assertEqual(items[0]["hash"], out["hash"])
             head = json.load(urllib.request.urlopen(base + "/v1/liftcharge/head"))

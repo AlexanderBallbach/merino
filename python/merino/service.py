@@ -35,7 +35,9 @@ def handler(server, prefix=""):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store" if code != 200 or raw is None else "public, max-age=86400, immutable")
+            # Media bytes are content-addressed, but a report can be hidden or deleted at any time and its photo must
+            # go with it, so no shared cache may keep them: private to the phone, one hour.
+            self.send_header("Cache-Control", "no-store" if code != 200 or raw is None else "private, max-age=3600")
             self.end_headers()
             self.wfile.write(body)
 
@@ -57,6 +59,11 @@ def handler(server, prefix=""):
                 self.send(429 if e.code == "rate" else 400, {"error": e.code, "detail": e.detail})
             except (ValueError, KeyError, TypeError):
                 self.send(400, {"error": "bad_request"})
+            except Exception:   # answer rather than drop the connection; no detail, nothing logged
+                try:
+                    self.send(500, {"error": "server"})
+                except OSError:      # the client already went away
+                    self.close_connection = True
 
         def do_POST(self):
             p, _ = self.route()
@@ -94,11 +101,10 @@ def handler(server, prefix=""):
             def go():
                 m = re.fullmatch(r"/v1/media/([0-9a-f]{64})", p)
                 if m:
-                    r = server.get_media(m.group(1))
+                    r = server.media_bytes(m.group(1))
                     if not r:
                         return self.send(404, {"error": "not_found"})
-                    with open(r[1], "rb") as f:
-                        return self.send(200, raw=f.read(), ctype=r[0])
+                    return self.send(200, raw=r[1], ctype=r[0])
                 m = re.fullmatch(r"/v1/item/([0-9a-f]{64})", p)
                 if m:
                     it = server.get(m.group(1))
