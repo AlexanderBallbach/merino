@@ -237,6 +237,12 @@ check the hash and then check the bytes are clean; it never rewrites them
   (2026-11-29): `hail_in100` (int, hundredths of an inch, 1..1000), `wind_mph`
   (int, 1..300) and `wind_meas` (bool, only with `wind_mph`: measured vs estimated).
   Readers should prefer the numbers and fall back to the text for older reports.
+  Also optional (2026-12-03): `seen_mi` (int, 1..20) with `seen_dir` (one of
+  N NE E SE S SW W NW), both or neither: what the spotter saw lay about that far
+  in that direction from the report's point. The point itself never moves.
+- The public feed (`GET /v1/<realm>/items`) returns each item's `recv`, the
+  minute the server accepted it (the same value as its ledger entry's `t`), so
+  readers can tell how long after the observation a report arrived.
 - `flag` / `confirm` body is `{"fh": sha256(install_secret ‖ target hash)}`,
   computed on the device, so the server can de-duplicate one install's marks on
   one item without ever seeing an install id, and marks on different items are

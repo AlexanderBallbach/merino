@@ -240,6 +240,22 @@ class Server(ServerBase):
         items = self.srv.query("liftcharge", (44_000_000, -94_000_000, 46_000_000, -93_000_000))
         self.assertEqual([i["wire"]["env"]["body"]["hail_in100"] for i in items if i["hash"] == h], [175])
 
+    def test_lc_seen(self):
+        for b in ({"type": "Tornado", "seen_mi": 5, "seen_dir": "SW"}, {"type": "Wall cloud", "seen_mi": 20, "seen_dir": "N"}):
+            self.assertIsNone(policy.lc_body("report", b), b)
+        for b in ({"type": "Tornado", "seen_mi": 5}, {"type": "Tornado", "seen_dir": "SW"},
+                  {"type": "Tornado", "seen_mi": 0, "seen_dir": "SW"}, {"type": "Tornado", "seen_mi": 21, "seen_dir": "SW"},
+                  {"type": "Tornado", "seen_mi": True, "seen_dir": "SW"}, {"type": "Tornado", "seen_mi": 5, "seen_dir": "WSW"},
+                  {"type": "Tornado", "seen_mi": 2.5, "seen_dir": "S"}):
+            self.assertEqual(policy.lc_body("report", b), "body.seen", b)
+        seed = os.urandom(32)
+        w = envelope.build("liftcharge", "report", seed, self.t, geo.reduce_point(44985072, -93214144, 1000),
+                           {"type": "Tornado", "seen_mi": 4, "seen_dir": "W"})
+        h = self.srv.submit(w, "1.2.3.4")["hash"]
+        it = [i for i in self.srv.query("liftcharge", (44_000_000, -94_000_000, 46_000_000, -93_000_000)) if i["hash"] == h][0]
+        self.assertEqual((it["wire"]["env"]["body"]["seen_mi"], it["wire"]["env"]["body"]["seen_dir"]), (4, "W"))
+        self.assertEqual(it["recv"], self.srv.receipt("liftcharge", h)[0]["entry"]["t"])
+
     def test_delete_needs_owner_and_erases(self):
         seed, w = self.report()
         h = self.srv.submit(w)["hash"]

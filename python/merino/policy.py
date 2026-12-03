@@ -42,7 +42,10 @@ def lc_types(t):
 # Optional structured sizes (added 2026-11-29, additive): hail in hundredths of an inch, wind in mph, and whether
 # the wind was measured (true) or estimated (false). "magnitude" keeps the human text for older readers.
 LC_SIZES = {"hail_in100": (1, 1000), "wind_mph": (1, 300)}
-LC_KEYS = {"type", "magnitude", "notes", "wind_meas", *LC_SIZES}
+# What the spotter saw, when it was not where they stand (added 2026-12-03, PA-4b, additive): distance in whole miles
+# and an 8-point bearing from the report's own point, which never moves. Both or neither.
+LC_SEEN_DIRS = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"}
+LC_KEYS = {"type", "magnitude", "notes", "wind_meas", "seen_mi", "seen_dir", *LC_SIZES}
 
 
 def lc_body(kind, b):
@@ -60,6 +63,12 @@ def lc_body(kind, b):
             return "body." + k
     if "wind_meas" in b and (not isinstance(b["wind_meas"], bool) or "wind_mph" not in b):
         return "body.wind_meas"
+    if ("seen_mi" in b) != ("seen_dir" in b):
+        return "body.seen"
+    if "seen_mi" in b:
+        v = b["seen_mi"]
+        if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 20 or b["seen_dir"] not in LC_SEEN_DIRS:
+            return "body.seen"
     return None
 
 

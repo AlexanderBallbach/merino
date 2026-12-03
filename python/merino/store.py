@@ -345,7 +345,7 @@ class Server:
     @_locked
     def query(self, realm, bbox=None, since_min=None, kinds=None, limit=500):
         """Public feed. bbox = (s, w, n, e) in microdegrees. Hidden/superseded/deleted items are not returned."""
-        q = "SELECT hash, seq, wire FROM m_items WHERE realm=? AND status='visible'"
+        q = "SELECT hash, seq, wire, recv FROM m_items WHERE realm=? AND status='visible'"
         a = [realm]
         if since_min is not None:
             q += " AND t>=?"
@@ -359,10 +359,12 @@ class Server:
         q += " ORDER BY t DESC LIMIT ?"
         a.append(min(int(limit), 2000))
         out = []
-        for h, seq, w in self.c.execute(q, a).fetchall():
+        for h, seq, w, recv in self.c.execute(q, a).fetchall():
             marks = dict(self.c.execute("SELECT kind, COUNT(*) FROM m_marks WHERE subject=? GROUP BY kind", (h,)).fetchall())
             ready = [r[0] for r in self.c.execute("SELECT sha256 FROM m_media WHERE item=? AND state=1", (h,))]
-            out.append({"hash": h, "seq": seq, "wire": json.loads(w), "flags": marks.get("flag", 0),
+            # recv: the minute the server took it (already public in its ledger entry), so a reader can tell a
+            # report sent long after it was seen (an offline queue, or "1 h ago" on the sheet).
+            out.append({"hash": h, "seq": seq, "recv": recv, "wire": json.loads(w), "flags": marks.get("flag", 0),
                         "confirms": marks.get("confirm", 0), "media": ready})
         return out
 
