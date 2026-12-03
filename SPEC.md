@@ -241,6 +241,17 @@ check the hash and then check the bytes are clean; it never rewrites them
   computed on the device, so the server can de-duplicate one install's marks on
   one item without ever seeing an install id, and marks on different items are
   unlinkable. Each mark is signed with a throwaway key.
+- **Attested marks (4.3a, 2026-12-03).** A realm with `marks_attested` counts a
+  mark only when the realm's host vouches that its `fh` stands for one of the
+  host's accounts: the body carries `att = Ed25519(host key, "merino-mark/1\n"
+  + realm + "\n" + kind + "\n" + target hash + "\n" + fh)`, checked against
+  `K/<realm>.marks.pub`. The host derives `fh` from the account, not the
+  install (e.g. `HMAC(host secret, account ‖ target)`), so one account is one
+  flag and one confirm per item however many phones or keys it uses, and fresh
+  `fh` values minted by a script are refused (`body`/`att`). Merino still never
+  learns who: the `fh` is unlinkable across items without the host's secret.
+  Without a host key the realm refuses every mark (fail closed). Realms without
+  `marks_attested` keep the install-derived `fh` above.
 - `t` is the observation time (SPEC 5). A server refuses `t` off the realm's
   granularity, in the future, or older than the realm's offline window (7 days).
 - Signature: `Ed25519(key, "merino/1\n" + c14n(envelope))`. Wire form:
@@ -309,7 +320,7 @@ the operator's name.
 | Media | Realm retention | Original (uncleaned) files |
 | Ledger | Forever (hashes only) | Content |
 | Rate-limit state | In memory, keyed by HMAC with a secret rotated daily and never written to disk | IPs, device ids on disk |
-| Flags | sha256(install id + envelope hash), so one install's flags on different reports are unlinkable | Raw install ids |
+| Flags | sha256(install id + envelope hash), or in an attested realm (4.3a) a host HMAC of account + envelope hash, so one person's flags on different reports are unlinkable | Raw install ids, account ids |
 | Accounts (opt-in) | HMAC of email / OAuth subject, report links the user chose | Plain emails used only for sign-in |
 | Disclosures (opt-in contact details for an agency) | Until revoked; never in a public response | Anything the user did not type |
 | Live presence (opt-in) | `town` cell sent already snapped, in memory only, 15 minutes; visible only to others who are sharing | History, the fix itself |

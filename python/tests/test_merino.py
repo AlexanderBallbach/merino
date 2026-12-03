@@ -13,6 +13,8 @@ from merino import c14n, ed25519, envelope, geo, ledger, live, media, policy, st
 from merino.envelope import Reject
 from merino.ratelimit import Limiter, net_key
 
+HOST = b"\7" * 32   # the realm host's mark-attestation seed in tests
+
 NOW = 1_790_000_000  # a fixed clock (unix s)
 
 
@@ -158,8 +160,17 @@ class ServerBase(unittest.TestCase):
         self.clock = Clock()
         self.srv = store.Server(os.path.join(self.tmp.name, "m.db"), policy.REALMS,
                                 {"liftcharge": b"\1" * 32, "aether": b"\2" * 32},
-                                os.path.join(self.tmp.name, "media"), clock=self.clock)
+                                os.path.join(self.tmp.name, "media"), clock=self.clock,
+                                mark_keys={"liftcharge": ed25519.public_key(HOST)})
         self.t = timeq.coarsen(timeq.minute(NOW), 5)
+
+    def mark(self, h, who, kind="flag", realm="liftcharge", att=True, host=None):
+        """A mark as the app sends it: fh from the host (one per account), att signed by the host."""
+        fh = hashlib.sha256(who + h.encode()).hexdigest()
+        body = {"fh": fh}
+        if att:
+            body["att"] = envelope.mark_att(host or HOST, realm, kind, h, fh)
+        return self.srv.submit(envelope.build(realm, kind, os.urandom(32), self.t, body=body, ref=h))
 
     def tearDown(self):
         self.srv.c.close()
@@ -262,18 +273,47 @@ class Server(ServerBase):
     def test_flags_hide_and_dedupe(self):
         _, w = self.report()
         h = self.srv.submit(w)["hash"]
-        fh = hashlib.sha256(b"install-a" + h.encode()).hexdigest()
-        self.srv.submit(envelope.build("liftcharge", "flag", os.urandom(32), self.t, body={"fh": fh}, ref=h))
-        self.assertTrue(self.srv.submit(envelope.build("liftcharge", "flag", os.urandom(32), self.t, body={"fh": fh}, ref=h))["duplicate"])
+        self.mark(h, b"acct-a")
+        self.assertTrue(self.mark(h, b"acct-a")["duplicate"])
         self.assertEqual(self.srv.get(h)["flags"], 1)   # the author's own view ("Mine") sees the counts too
         for k in (b"b", b"c"):
-            self.srv.submit(envelope.build("liftcharge", "flag", os.urandom(32), self.t,
-                                           body={"fh": hashlib.sha256(k + h.encode()).hexdigest()}, ref=h))
+            self.mark(h, k)
         self.assertEqual(self.srv.query("liftcharge"), [])
         self.assertEqual(self.srv.receipt("liftcharge", h)[-1]["entry"]["actor"], "sys:flags")
         self.srv.moderate(h, "unhide", "andrew")
         self.assertEqual(len(self.srv.query("liftcharge")), 1)
         self.assertEqual(self.srv.receipt("liftcharge", h)[-1]["entry"]["actor"], "op:andrew")
+
+    def test_marks_need_host_attestation(self):
+        """MERINO-MARKS (duet liftcharge#12 D1): a script minting fresh fh values must not hide or inflate anything."""
+        _, w = self.report()
+        h = self.srv.submit(w)["hash"]
+        for bad in (dict(att=False), dict(host=b"\x09" * 32)):
+            for i in range(5):
+                with self.assertRaises(Reject) as e:
+                    self.mark(h, b"bot%d" % i, **bad)
+                self.assertEqual((e.exception.code, e.exception.detail), ("body", "att"))
+        # an attestation is bound to its kind and its target: a confirm token can't be spent as a flag, nor on another item
+        fh = hashlib.sha256(b"a" + h.encode()).hexdigest()
+        wrong = [envelope.mark_att(HOST, "liftcharge", "confirm", h, fh), envelope.mark_att(HOST, "liftcharge", "flag", "0" * 64, fh),
+                 envelope.mark_att(HOST, "liftcharge", "flag", h, "1" * 64), "AAAA", "not base64!"]
+        for att in wrong:
+            with self.assertRaises(Reject):
+                self.srv.submit(envelope.build("liftcharge", "flag", os.urandom(32), self.t, body={"fh": fh, "att": att}, ref=h))
+        self.assertEqual(self.srv.get(h)["flags"], 0)
+        self.mark(h, b"a", kind="confirm")
+        self.assertEqual(self.srv.get(h)["confirms"], 1)
+
+    def test_marks_fail_closed_without_host_key(self):
+        self.srv.mark_keys = {}
+        _, w = self.report()
+        h = self.srv.submit(w)["hash"]
+        with self.assertRaises(Reject):
+            self.mark(h, b"a")
+
+    def test_unattested_realm_unchanged(self):
+        self.assertTrue(policy.LIFTCHARGE.marks_attested)
+        self.assertFalse(policy.AETHER.marks_attested)
 
     def test_media(self):
         jpg = make_jpeg()

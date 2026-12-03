@@ -9,7 +9,7 @@ import threading
 import time
 
 from . import c14n, ed25519, geo, ledger, media as mediamod, timeq
-from .envelope import HEX64, GEO_KINDS, Reject, b64u, open_wire, unb64u
+from .envelope import HEX64, GEO_KINDS, Reject, b64u, mark_message, open_wire, unb64u
 from .ratelimit import Limiter, net_key
 
 SCHEMA = """
@@ -50,9 +50,11 @@ def ident_hmac(secret, s):
 
 
 class Server:
-    def __init__(self, db_path, realms, seeds, media_dir, hide_at_flags=3, clock=time.time):
-        """realms: {name: policy.Realm}; seeds: {name: 32-byte ledger signing seed}."""
+    def __init__(self, db_path, realms, seeds, media_dir, hide_at_flags=3, clock=time.time, mark_keys=None):
+        """realms: {name: policy.Realm}; seeds: {name: 32-byte ledger signing seed};
+        mark_keys: {name: 32-byte host public key} for realms with marks_attested (SPEC 4.3a)."""
         self.realms, self.seeds, self.media_dir = realms, seeds, media_dir
+        self.mark_keys = dict(mark_keys or {})
         self.hide_at = hide_at_flags
         self.clock = clock
         self.limiter = Limiter(clock)
@@ -93,6 +95,16 @@ class Server:
     def _item(self, h):
         r = self.c.execute("SELECT hash, realm, kind, key, status, wire FROM m_items WHERE hash=?", (h,)).fetchone()
         return dict(zip(("hash", "realm", "kind", "key", "status", "wire"), r)) if r else None
+
+    def _attested(self, realm, kind, subject, fh, att):
+        """SPEC 4.3a: the host signed (realm, kind, subject, fh). No host key = no mark counts (fail closed)."""
+        pub = self.mark_keys.get(realm)
+        if pub is None or not isinstance(att, str):
+            return False
+        try:
+            return ed25519.verify(pub, mark_message(realm, kind, subject, fh), unb64u(att))
+        except ValueError:
+            return False
 
     def _media_path(self, sha):
         return os.path.join(self.media_dir, sha[:2], sha)
@@ -195,6 +207,8 @@ class Server:
         fh = (env.get("body") or {}).get("fh")
         if not isinstance(fh, str) or not HEX64.match(fh):
             raise Reject("body", "fh")
+        if realm.marks_attested and not self._attested(R, kind, env["ref"], fh, (env.get("body") or {}).get("att")):
+            raise Reject("body", "att")
         if target["status"] not in ("visible", "hidden"):
             raise Reject("ref", "gone")
         if self.c.execute("INSERT OR IGNORE INTO m_marks VALUES(?,?,?)", (target["hash"], fh, kind)).rowcount == 0:

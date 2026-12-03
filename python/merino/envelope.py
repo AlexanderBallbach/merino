@@ -7,6 +7,7 @@ import re
 from . import c14n, ed25519
 
 DOMAIN = b"merino/1\n"
+MARK_DOMAIN = b"merino-mark/1\n"   # SPEC 4.3a: a host's attestation that a mark's fh stands for one of its accounts
 KINDS = {"report", "path", "polygon", "delete", "flag", "confirm"}
 GEO_KINDS = {"report": "point", "path": "path", "polygon": "polygon"}
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -101,3 +102,12 @@ def open_wire(wire):
                 or m["mime"] not in MIMES or not isinstance(m["bytes"], int) or m["bytes"] <= 0:
             raise Reject("media")
     return env, hashlib.sha256(raw).hexdigest(), pub
+
+
+def mark_message(realm, kind, subject, fh):
+    """What a host signs for an attested mark (SPEC 4.3a). Binds the realm, the kind, the target and the fh."""
+    return MARK_DOMAIN + ("%s\n%s\n%s\n%s" % (realm, kind, subject, fh)).encode()
+
+
+def mark_att(host_seed, realm, kind, subject, fh):
+    return b64u(ed25519.sign(host_seed, mark_message(realm, kind, subject, fh)))

@@ -49,6 +49,9 @@ object Envelope {
     fun markBody(installSecret: ByteArray, target: String): Map<String, Any> =
         mapOf("fh" to hex(sha256(installSecret, target.toByteArray())))
 
+    /** Body for a mark in an attested realm (SPEC 4.3a): fh and att both come from the realm's host, which knows the account. */
+    fun attestedMarkBody(fh: String, att: String): Map<String, Any> = mapOf("fh" to fh, "att" to att)
+
     fun discloseSig(seed: ByteArray, subject: String, data: Map<String, String>): String =
         b64u(Ed25519.sign(seed, DISCLOSE_DOMAIN + subject.toByteArray() + "\n".toByteArray() + C14n.encode(data)))
 

@@ -33,9 +33,24 @@ def seeds(keys, realms):
     return out
 
 
+def mark_keys(keys, realms):
+    """K/<realm>.marks.pub: the host's public key for attested marks (SPEC 4.3a), one base64url line."""
+    out = {}
+    for r in realms:
+        p = os.path.join(keys, r + ".marks.pub")
+        if os.path.exists(p):
+            with open(p) as f:
+                k = unb64u(f.read().strip())
+            if len(k) != 32:
+                raise SystemExit("%s: not a 32-byte key" % p)
+            out[r] = k
+    return out
+
+
 def server(a):
     names = a.realms.split(",")
-    return store.Server(a.db, {n: policy.REALMS[n] for n in names}, seeds(a.keys, names), a.media)
+    return store.Server(a.db, {n: policy.REALMS[n] for n in names}, seeds(a.keys, names), a.media,
+                        mark_keys=mark_keys(a.keys, names))
 
 
 def main(argv=None):
