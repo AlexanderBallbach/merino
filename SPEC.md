@@ -191,8 +191,8 @@ which road they are on:
   of `0-9a-z`) with a point or a county line; the list returns it as the last
   element of each row (`null` when none). It is the host's handle for one person,
   stable across sessions, so a reader can hide that person for good; it is not an
-  account number and Merino cannot reverse it. Honest limit: signed-in readers
-  can tell two sessions of the same person apart from two people.
+  account number and Merino cannot reverse it. Honest limit: a signed-in reader can
+  tell that two sessions were the same person.
 
 ## 5. Time reduction
 
