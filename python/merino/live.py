@@ -33,6 +33,7 @@ LIVE_LIST_MAX = 500
 LIVE_HELD_MAX = 20_000      # entries held at once; a flood of accounts is refused rather than allowed to eat memory
 POINT_EVERY_S = 15          # one point per ident per this many seconds (the phone sends every 30 s while moving)
 NAME_MAX = 40
+TAG_MAX = 16
 COUNTY_MAX = 48
 MPH_MAX = 200
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
@@ -44,6 +45,15 @@ def _text(v, n, what):
     v = " ".join(_CTRL.sub("", v).split())
     if not 1 <= len(v) <= n:
         raise Reject("live", what)
+    return v
+
+
+def _tag(v):
+    """The host's opaque handle for one person (so a reader can hide them), never an account number: 4-16 of [0-9a-z]."""
+    if v is None:
+        return None
+    if not isinstance(v, str) or not re.fullmatch(r"[0-9a-z]{4,%d}" % TAG_MAX, v):
+        raise Reject("live", "tag")
     return v
 
 
@@ -61,7 +71,7 @@ class Live:
         self.realms, self.clock = realms, clock
         self._lock = threading.Lock()
         self._secret = os.urandom(32)
-        self._held = {}            # key -> (realm, name, kind "p"|"c", data, at)
+        self._held = {}            # key -> (realm, name, kind "p"|"c", data, at, tag)
         self._limiter = Limiter(clock)
 
     def _key(self, realm, ident):
@@ -84,25 +94,27 @@ class Live:
         for k in [k for k, e in self._held.items() if e[4] + LIVE_TTL_S < now]:
             del self._held[k]
 
-    def point(self, realm, ident, name, lat_e6, lon_e6, hdg=None, mph=None):
-        """Share a block-snapped point. Returns it. Rejects anything not already reduced on the device."""
+    def point(self, realm, ident, name, lat_e6, lon_e6, hdg=None, mph=None, tag=None):
+        """Share a block-snapped point. Returns it. Rejects anything not already reduced on the device.
+        tag: optional opaque handle from the host, listed with the point so readers can hide this person."""
         k = self._key(realm, ident)
         name = _text(name, NAME_MAX, "name")
+        tag = _tag(tag)
         if not geo.valid(lat_e6, lon_e6) or not geo.on_grid(lat_e6, lon_e6, LIVE_LEVEL):
             raise Reject("live", "send a block cell centre")
         hdg = _step(hdg, 10, 350, "hdg")
         mph = _step(mph, 5, MPH_MAX, "mph")
         if self._limiter.hit("live:%s:%s" % (realm, ident), 1, POINT_EVERY_S):
             raise Reject("rate")
-        self._put(k, (realm, name, "p", (lat_e6, lon_e6, hdg, mph), self.clock()))
+        self._put(k, (realm, name, "p", (lat_e6, lon_e6, hdg, mph), self.clock(), tag))
         return lat_e6, lon_e6
 
-    def hide(self, realm, ident, name, county=None):
+    def hide(self, realm, ident, name, county=None, tag=None):
         """In a hidden zone. With no county this is stop. With one, only the name and that county are shown."""
         if county is None:
             return self.stop(realm, ident)
         k = self._key(realm, ident)
-        self._put(k, (realm, _text(name, NAME_MAX, "name"), "c", _text(county, COUNTY_MAX, "county"), self.clock()))
+        self._put(k, (realm, _text(name, NAME_MAX, "name"), "c", _text(county, COUNTY_MAX, "county"), self.clock(), _tag(tag)))
 
     def stop(self, realm, ident):
         """Stop, sign-out, session end: forget at once. Never rate limited, so hiding always works."""
@@ -112,7 +124,8 @@ class Live:
 
     def list(self, realm, ident=None, limit=LIVE_LIST_MAX):
         """Who is sharing now, newest first, the caller left out:
-        {"points": [[name, lat_e6, lon_e6, hdg, mph, age_s]], "county": [[name, county, age_s]]}.
+        {"points": [[name, lat_e6, lon_e6, hdg, mph, age_s, tag]], "county": [[name, county, age_s, tag]]}
+        (tag is the host's opaque handle, or null when the host gave none).
         The host decides who may call this (SPEC: signed-in people only)."""
         me = self._key(realm, ident) if ident is not None else self._key(realm, "\0none")
         now = self.clock()
@@ -121,12 +134,12 @@ class Live:
             rows = sorted(((e[4], e) for k, e in self._held.items() if e[0] == realm and k != me),
                           key=lambda x: -x[0])[:max(0, min(int(limit), LIVE_LIST_MAX))]
         pts, cty = [], []
-        for at, (_, name, kind, data, _) in rows:
+        for at, (_, name, kind, data, _, tag) in rows:
             age = int(now - at)
             if kind == "p":
-                pts.append([name, data[0], data[1], data[2], data[3], age])
+                pts.append([name, data[0], data[1], data[2], data[3], age, tag])
             else:
-                cty.append([name, data, age])
+                cty.append([name, data, age, tag])
         return {"points": pts, "county": cty}
 
     def count(self, realm):

@@ -512,10 +512,10 @@ class LiveTier(unittest.TestCase):
         self.clock.t += 60
         self.lv.point("liftcharge", "b", " Bo\x07b  ", *self.pt)
         got = self.lv.list("liftcharge", "a")
-        self.assertEqual(got, {"points": [["Bob", self.pt[0], self.pt[1], None, None, 0]], "county": []})
+        self.assertEqual(got, {"points": [["Bob", self.pt[0], self.pt[1], None, None, 0, None]], "county": []})
         got = self.lv.list("liftcharge", "zz")
         self.assertEqual([r[0] for r in got["points"]], ["Bob", "Ann"])
-        self.assertEqual(got["points"][1][3:], [90, 45, 60])
+        self.assertEqual(got["points"][1][3:], [90, 45, 60, None])
         self.clock.t += live.LIVE_TTL_S + 1 - 60                        # Ann expires, Bob is 15 min old exactly
         self.assertEqual([r[0] for r in self.lv.list("liftcharge", "zz")["points"]], ["Bob"])
         self.clock.t += 60
@@ -529,12 +529,23 @@ class LiveTier(unittest.TestCase):
         self.clock.t += 30
         self.lv.point("liftcharge", "a", "Ann", *self.pt)
         self.lv.hide("liftcharge", "a", "Ann", "Dakota County, MN")
-        self.assertEqual(self.lv.list("liftcharge", "zz"), {"points": [], "county": [["Ann", "Dakota County, MN", 0]]})
+        self.assertEqual(self.lv.list("liftcharge", "zz"), {"points": [], "county": [["Ann", "Dakota County, MN", 0, None]]})
         for bad in ("", "x" * 49, 12):
             with self.assertRaises(Reject):
                 self.lv.hide("liftcharge", "a", "Ann", bad)
         self.lv.stop("liftcharge", "a")
         self.assertEqual(self.lv.count("liftcharge"), 0)
+
+    def test_host_tag_listed_with_the_point_and_validated(self):
+        self.lv.point("liftcharge", "a", "Ann", *self.pt, tag="k3x9a0b1c2d4")
+        self.lv.point("liftcharge", "b", "Ann", *self.pt)               # same first name, no tag
+        rows = {r[6]: r for r in self.lv.list("liftcharge", "zz")["points"]}
+        self.assertEqual(set(rows), {"k3x9a0b1c2d4", None})
+        self.lv.hide("liftcharge", "a", "Ann", "Dakota County, MN", tag="k3x9a0b1c2d4")
+        self.assertEqual([r[3] for r in self.lv.list("liftcharge", "zz")["county"]], ["k3x9a0b1c2d4"])
+        for bad in ("", "abc", "A" * 8, "x" * 17, "ab cd efg", 12, b"abcdefgh"):
+            with self.assertRaises(Reject):
+                self.lv.point("liftcharge", "t%r" % (bad,), "Ann", *self.pt, tag=bad)
 
     def test_points_rate_limited_but_hide_and_stop_never(self):
         self.lv.point("liftcharge", "a", "Ann", *self.pt)

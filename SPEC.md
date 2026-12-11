@@ -187,6 +187,12 @@ which road they are on:
   written. Stop, sign-out and the end of a session delete it at once.
 - **Seen by** signed-in people of the same realm only, never by the public.
   Points are rate limited per person. Hide and stop never are.
+- **Hide this person (2026-12-11).** The host may pass an opaque `tag` (4 to 16
+  of `0-9a-z`) with a point or a county line; the list returns it as the last
+  element of each row (`null` when none). It is the host's handle for one person,
+  stable across sessions, so a reader can hide that person for good; it is not an
+  account number and Merino cannot reverse it. Honest limit: signed-in readers
+  can tell two sessions of the same person apart from two people.
 
 ## 5. Time reduction
 
