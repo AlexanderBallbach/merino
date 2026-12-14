@@ -217,6 +217,13 @@ class Server(ServerBase):
                 self.srv.submit(wire)
             self.assertEqual(cm.exception.code, code)
 
+    def test_lc_type_count(self):
+        five = " + ".join(["Tornado", "Funnel cloud", "Wall cloud", "Hail", "Damaging wind"])
+        six = five + " + Lightning"
+        self.assertIsNone(policy.lc_body("report", {"type": five}))
+        self.assertEqual(policy.lc_body("report", {"type": six}), "body.type")
+        self.assertEqual(policy.lc_body("report", {"type": "Hail + Hail"}), "body.type")
+
     def test_lc_sizes(self):
         ok = [{"type": "Hail", "magnitude": "1.75 in", "hail_in100": 175},
               {"type": "Damaging wind", "wind_mph": 60, "wind_meas": False},

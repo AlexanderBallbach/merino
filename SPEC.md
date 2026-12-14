@@ -238,7 +238,7 @@ check the hash and then check the bytes are clean; it never rewrites them
   target, must be signed by the target's key, and must carry the target's exact
   `geo` (4.7).
 - `delete` body may be `{"scope": "disclosure"}` to revoke only a disclosure.
-- Bodies are realm policy (`policy.py`). The `liftcharge` report body is `type`,
+- Bodies are realm policy (`policy.py`). The `liftcharge` report body is `type` (1 to 5 distinct known types joined by " + "; 3 until 2026-12-14),
   optional `magnitude` (text, 40) and `notes` (500), plus optional structured sizes
   (2026-11-29): `hail_in100` (int, hundredths of an inch, 1..1000), `wind_mph`
   (int, 1..300) and `wind_meas` (bool, only with `wind_mph`: measured vs estimated).

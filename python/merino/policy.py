@@ -33,10 +33,13 @@ LC_TYPES = {"Tornado", "Funnel cloud", "Wall cloud", "Hail", "Damaging wind", "F
             "Heavy rain", "Snow / ice", "Other"}
 
 
+LC_MAX_TYPES = 5   # raised from 3 on 2026-12-14 (owner feedback: a supercell report is more than three things)
+
+
 def lc_types(t):
-    """'Tornado' or 'Tornado + Hail': 1..3 distinct known types."""
+    """'Tornado' or 'Tornado + Hail': 1..LC_MAX_TYPES distinct known types."""
     parts = str(t).split(" + ")
-    return 1 <= len(parts) <= 3 and len(set(parts)) == len(parts) and all(x in LC_TYPES for x in parts)
+    return 1 <= len(parts) <= LC_MAX_TYPES and len(set(parts)) == len(parts) and all(x in LC_TYPES for x in parts)
 
 
 # Optional structured sizes (added 2026-11-29, additive): hail in hundredths of an inch, wind in mph, and whether
