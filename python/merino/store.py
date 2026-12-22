@@ -28,6 +28,8 @@ CREATE TABLE IF NOT EXISTS m_media(
 CREATE INDEX IF NOT EXISTS m_media_sha ON m_media(sha256);
 CREATE TABLE IF NOT EXISTS m_marks(subject TEXT NOT NULL, fh TEXT NOT NULL, kind TEXT NOT NULL,
   PRIMARY KEY(subject, kind, fh));        -- fh = sha256(install secret + subject), computed on the device
+                                          -- kind: flag | confirm | flag_ok (a flag an operator reviewed: no longer
+                                          -- counted, kept so the same person cannot flag again)
 CREATE TABLE IF NOT EXISTS m_disclosures(subject TEXT PRIMARY KEY, realm TEXT NOT NULL, data TEXT NOT NULL,
   created INTEGER NOT NULL);
 """
@@ -243,6 +245,9 @@ class Server:
                 self.c.execute("UPDATE m_items SET status='superseded' WHERE hash=?", (target["hash"],))
                 self._drop_media(target["hash"])
                 self.c.execute("UPDATE m_disclosures SET subject=? WHERE subject=?", (h, target["hash"]))
+                # Flags follow the report, or an edit would shed them. Confirms do not: they vouched for the old text.
+                self.c.execute("INSERT INTO m_marks(subject, fh, kind) SELECT ?, fh, kind FROM m_marks "
+                               "WHERE subject=? AND kind IN ('flag','flag_ok')", (h, target["hash"]))
             else:
                 status = "visible"
             pts = [env["geo"]["p"]] if kind == "report" else env["geo"]["p"]
@@ -277,7 +282,9 @@ class Server:
             raise Reject("body", "att")
         if target["status"] not in ("visible", "hidden"):
             raise Reject("ref", "gone")
-        if self.c.execute("INSERT OR IGNORE INTO m_marks VALUES(?,?,?)", (target["hash"], fh, kind)).rowcount == 0:
+        if kind == "flag" and self.c.execute("SELECT 1 FROM m_marks WHERE subject=? AND fh=? AND kind='flag_ok'",
+                                             (target["hash"], fh)).fetchone() \
+                or self.c.execute("INSERT OR IGNORE INTO m_marks VALUES(?,?,?)", (target["hash"], fh, kind)).rowcount == 0:
             return {"hash": h, "receipt": None, "duplicate": True}
         rec = self._append(R, kind, target["hash"], "key")
         if kind == "flag" and target["status"] == "visible" and self.c.execute(
@@ -372,6 +379,8 @@ class Server:
             if action == "delete":
                 return self._delete(it, "op:" + operator)
             self.c.execute("UPDATE m_items SET status=? WHERE hash=?", ("hidden" if action == "hide" else "visible", subject))
+            if action == "unhide":      # the operator has judged these flags: only new ones count from here
+                self.c.execute("UPDATE m_marks SET kind='flag_ok' WHERE subject=? AND kind='flag'", (subject,))
             return self._append(it["realm"], action, subject, "op:" + operator)
 
     def purge(self):

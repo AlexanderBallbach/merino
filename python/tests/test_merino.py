@@ -589,6 +589,35 @@ class Lifecycle(ServerBase):
         self.assertEqual(self.on_disk(self.SECRET), 0)
         self.assertEqual(len(self.srv.ledger("liftcharge")), 5)
 
+    # ---- edits and marks
+    def test_edit_keeps_flags_not_confirms(self):
+        seed = os.urandom(32)
+        a = self.srv.submit(self.noted(seed))["hash"]
+        self.mark(a, b"a")
+        self.mark(a, b"b")
+        self.mark(a, b"c", kind="confirm")
+        b = self.srv.submit(self.noted(seed, a, "Tornado"))["hash"]
+        got = self.srv.get(b)
+        self.assertEqual((got["status"], got["flags"], got["confirms"]), ("visible", 2, 0))
+        self.mark(b, b"d")
+        self.assertEqual(self.srv.get(b)["status"], "hidden")
+        c = self.srv.submit(self.noted(seed, b, "Lightning"))["hash"]
+        self.assertEqual((self.srv.get(c)["status"], self.srv.get(c)["flags"]), ("hidden", 3))
+
+    def test_unhide_starts_the_count_again(self):
+        _, w = self.report()
+        h = self.srv.submit(w)["hash"]
+        for k in (b"a", b"b", b"c"):
+            self.mark(h, k)
+        self.srv.moderate(h, "unhide", "andrew")
+        self.assertTrue(self.mark(h, b"a")["duplicate"])   # one flag per account, reviewed or not
+        self.assertEqual(self.srv.get(h)["flags"], 0)
+        self.mark(h, b"d")
+        self.mark(h, b"e")
+        self.assertEqual(self.srv.get(h)["status"], "visible")
+        self.mark(h, b"f")
+        self.assertEqual(self.srv.get(h)["status"], "hidden")
+
     # ---- media
     def with_media(self):
         jpg = make_jpeg()
