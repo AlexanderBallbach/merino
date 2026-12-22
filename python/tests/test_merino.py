@@ -481,6 +481,138 @@ class Server(ServerBase):
         os.remove(self.srv._media_path(sha))
         self.assertIsNone(self.srv.media_bytes(sha))
 
+class Lifecycle(ServerBase):
+    """Deletion, edits and retention: what is gone must be gone, and an edit must not shed anything."""
+    SECRET = "zebra-quartz-notes"
+
+    def noted(self, seed, ref=None, typ="Hail", media_=()):
+        g = geo.reduce_point(44985072, -93214144, 1000)
+        return envelope.build("liftcharge", "report", seed, self.t, g, {"type": typ, "notes": self.SECRET}, media_, ref)
+
+    def chain(self, seed, n=3):
+        hs, ref = [], None
+        for typ in ("Hail", "Tornado", "Lightning")[:n]:
+            ref = self.srv.submit(self.noted(seed, ref, typ))["hash"]
+            hs.append(ref)
+        return hs
+
+    def on_disk(self, text):
+        n = 0
+        for name in os.listdir(self.tmp.name):
+            if name.startswith("m.db") and not name.endswith("-shm"):
+                with open(os.path.join(self.tmp.name, name), "rb") as f:
+                    n += f.read().count(text.encode())
+        return n
+
+    def rows(self):
+        return self.srv.c.execute("SELECT status, wire, key FROM m_items ORDER BY seq").fetchall()
+
+    def test_owner_delete_takes_every_earlier_version(self):
+        seed = os.urandom(32)
+        a, b, c = self.chain(seed)
+        other = self.srv.submit(self.report()[1])["hash"]
+        rec = self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, ref=c))["receipt"]
+        self.assertEqual(rec["entry"]["subject"], c)
+        self.assertEqual([r[:2] for r in self.rows()][:3], [("deleted", None)] * 3)
+        self.assertEqual(self.srv.get(other)["status"], "visible")
+        for h in (a, b, c):   # every erased version has its own ledger line
+            self.assertEqual(self.srv.receipt("liftcharge", h)[-1]["entry"]["kind"], "delete")
+        self.assertTrue(ledger.verify_chain(self.srv.pub("liftcharge"), self.srv.ledger("liftcharge"), prev=ledger.ZERO))
+
+    def test_delete_of_an_old_version_leaves_the_newer(self):
+        seed = os.urandom(32)
+        a, b, c = self.chain(seed)
+        self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, ref=b))
+        self.assertEqual([r[0] for r in self.rows()], ["deleted", "deleted", "visible"])
+
+    def test_operator_delete_takes_every_version_and_accepts_an_old_one(self):
+        a, b, c = self.chain(os.urandom(32))
+        for action in ("hide", "unhide"):     # an old version is not on show, so there is nothing to hide
+            self.assertRaisesRegex(Reject, "ref", self.srv.moderate, a, action, "andrew")
+        self.srv.moderate(a, "delete", "andrew")
+        self.assertEqual([r[0] for r in self.rows()], ["deleted", "superseded", "visible"])
+        self.assertEqual(self.srv.moderate(c, "delete", "andrew")["entry"]["subject"], c)
+        self.assertEqual([r[:2] for r in self.rows()], [("deleted", None)] * 3)
+        self.assertEqual(self.srv.receipt("liftcharge", b)[-1]["entry"]["actor"], "op:andrew")
+        self.assertRaisesRegex(Reject, "ref", self.srv.moderate, c, "delete", "andrew")
+
+    def test_deleted_text_leaves_the_files(self):
+        seed = os.urandom(32)
+        self.srv.submit(self.report()[1])
+        c = self.chain(seed)[-1]
+        self.assertGreater(self.on_disk(self.SECRET), 0)
+        self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, ref=c))
+        self.assertEqual(self.on_disk(self.SECRET), 0)
+        self.srv.moderate(self.chain(os.urandom(32))[-1], "delete", "andrew")
+        self.assertEqual(self.on_disk(self.SECRET), 0)
+        self.chain(os.urandom(32))
+        self.clock.t += 91 * 86400
+        self.srv.purge()
+        self.assertEqual(self.on_disk(self.SECRET), 0)
+
+    def test_revoked_contact_leaves_the_files(self):
+        seed, w = self.report()
+        h = self.srv.submit(w)["hash"]
+        data = {"phone": "555-0100-zebra"}
+        self.srv.disclose(h, data, envelope.b64u(ed25519.sign(seed, store.DISCLOSE_DOMAIN + h.encode() + b"\n" + c14n.encode(data))))
+        self.assertGreater(self.on_disk("555-0100-zebra"), 0)
+        self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, body={"scope": "disclosure"}, ref=h))
+        self.assertEqual(self.on_disk("555-0100-zebra"), 0)
+
+    def test_a_reader_delays_the_wipe_and_purge_finishes_it(self):
+        import sqlite3
+        seed = os.urandom(32)
+        c = self.chain(seed)[-1]
+        r = sqlite3.connect(os.path.join(self.tmp.name, "m.db"), isolation_level=None)
+        r.execute("BEGIN")
+        r.execute("SELECT COUNT(*) FROM m_items").fetchone()
+        self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, ref=c))   # still answers
+        self.assertEqual(self.srv.get(c)["status"], "deleted")
+        r.execute("COMMIT")
+        r.close()
+        self.srv.purge()
+        self.assertEqual(self.on_disk(self.SECRET), 0)
+
+    def test_open_cleans_a_database_from_before_secure_delete(self):
+        import sqlite3
+        db = os.path.join(self.tmp.name, "m.db")
+        c = self.chain(os.urandom(32))
+        self.srv.c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.srv.c.close()
+        old = sqlite3.connect(db, isolation_level=None)
+        old.execute("PRAGMA secure_delete=OFF")
+        old.execute("PRAGMA user_version=0")
+        old.execute("UPDATE m_items SET status='deleted', wire=NULL, key=''")
+        old.close()
+        self.assertGreater(self.on_disk(self.SECRET), 0)
+        self.srv = store.Server(db, policy.REALMS, self.srv.seeds, self.srv.media_dir, clock=self.clock)
+        self.assertEqual(self.on_disk(self.SECRET), 0)
+        self.assertEqual(len(self.srv.ledger("liftcharge")), 5)
+
+    # ---- media
+    def with_media(self):
+        jpg = make_jpeg()
+        seed = os.urandom(32)
+        h = self.srv.submit(self.noted(seed, media_=[envelope.media_entry(jpg, "image/jpeg")]))["hash"]
+        sha = hashlib.sha256(jpg).hexdigest()
+        self.srv.put_media(sha, jpg)
+        return seed, h, sha, jpg
+
+    def files(self):
+        return [f for _, _, fs in os.walk(self.srv.media_dir) for f in fs]
+
+    def test_failed_delete_keeps_the_file(self):
+        seed, h, sha, jpg = self.with_media()
+        real = self.srv._append
+        self.srv._append = lambda *a: (_ for _ in ()).throw(RuntimeError("disk full"))
+        with self.assertRaises(RuntimeError):
+            self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, ref=h))
+        self.srv._append = real
+        self.assertEqual(self.srv.media_bytes(sha), ("image/jpeg", jpg))   # rolled back, so all of it is
+        self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, ref=h))
+        self.assertEqual(self.files(), [])
+
+
 
 class LiveTier(unittest.TestCase):
     """SPEC 4.8: signed-in road-level sharing, memory only, block grid, realm opt-in."""

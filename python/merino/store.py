@@ -1,5 +1,6 @@
 """A Merino server: SQLite storage + the accept/delete/flag/moderate/query rules. Framework-agnostic; an HTTP
 layer (see service.py) only translates requests into these calls."""
+import contextlib
 import hashlib
 import hmac
 import json
@@ -61,8 +62,12 @@ class Server:
         self.lock = threading.RLock()
         self.c = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self.c.execute("PRAGMA journal_mode=WAL")
+        self.c.execute("PRAGMA secure_delete=ON")      # freed bytes are zeroed, not left in the page
         self.c.executescript(SCHEMA)
         ledger.schema(self.c)
+        self._unwiped = False      # an erase is committed but its old bytes may still sit in the WAL
+        self._gone = set()         # media the open transaction let go of; unlinked only once it has committed
+        self._clean_old_pages()
         os.makedirs(media_dir, exist_ok=True)
         self._presence = {}
         self._psecret = os.urandom(32)   # process lifetime, never written: tokens are unlinkable after a restart
@@ -109,21 +114,89 @@ class Server:
     def _media_path(self, sha):
         return os.path.join(self.media_dir, sha[:2], sha)
 
-    def _drop_media(self, item):
-        for (sha,) in self.c.execute("SELECT sha256 FROM m_media WHERE item=?", (item,)).fetchall():
-            self.c.execute("DELETE FROM m_media WHERE item=? AND sha256=?", (item, sha))
-            if not self.c.execute("SELECT 1 FROM m_media WHERE sha256=? AND state=1", (sha,)).fetchone():
+    @contextlib.contextmanager
+    def _write(self):
+        """One write transaction. Files go only after the commit (a rollback must not lose a photo whose report
+        stays), and what was erased is then cleared from the WAL as well."""
+        with self.lock:
+            self._gone = set()
+            self.c.execute("BEGIN IMMEDIATE")
+            try:
+                yield
+                self.c.execute("COMMIT")
+            except BaseException:
+                self.c.execute("ROLLBACK")
+                raise
+            if self._gone:
                 try:
-                    os.remove(self._media_path(sha))
-                except FileNotFoundError:
-                    pass
+                    self._unlink(self._gone)
+                except (OSError, sqlite3.OperationalError):
+                    pass        # the change itself is committed; purge removes the leftover file
+            if self._unwiped:
+                self._wipe()
+
+    def _wipe(self):
+        """secure_delete zeroes freed bytes in the pages it writes, but the WAL still holds the older copies until it
+        is truncated. A reader in another process can hold that up briefly: then the next write or purge does it."""
+        self.c.execute("PRAGMA busy_timeout=250")
+        try:
+            self._unwiped = self.c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] != 0
+        except sqlite3.OperationalError:
+            self._unwiped = True
+        finally:
+            self.c.execute("PRAGMA busy_timeout=5000")
+
+    def _clean_old_pages(self):
+        """Once per database: free pages written before secure_delete was on may still hold deleted text."""
+        if self.c.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            return
+        try:
+            self.c.execute("VACUUM")
+            self.c.execute("PRAGMA user_version=1")
+        except sqlite3.OperationalError:
+            return              # another process is writing: the next start tries again
+        self._wipe()
+
+    def _unlink(self, shas):
+        """Remove the files no stored row needs. Takes the write lock, so an upload in another process cannot be
+        between placing its file and recording it."""
+        self.c.execute("BEGIN IMMEDIATE")
+        try:
+            for sha in shas:
+                if not self.c.execute("SELECT 1 FROM m_media WHERE sha256=? AND state=1", (sha,)).fetchone():
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(self._media_path(sha))
+        finally:
+            self.c.execute("COMMIT")
+
+    def _drop_media(self, item):
+        self._gone |= {r[0] for r in self.c.execute("SELECT sha256 FROM m_media WHERE item=?", (item,)).fetchall()}
+        self.c.execute("DELETE FROM m_media WHERE item=?", (item,))
 
     def _erase(self, h):
         """Deletion means deletion: content, media, marks and disclosures go; the hash stays in the ledger."""
+        self._unwiped = True
         self._drop_media(h)
         self.c.execute("DELETE FROM m_marks WHERE subject=?", (h,))
         self.c.execute("DELETE FROM m_disclosures WHERE subject=?", (h,))
         self.c.execute("UPDATE m_items SET status='deleted', wire=NULL, key='', s=NULL, w=NULL, n=NULL, e=NULL WHERE hash=?", (h,))
+
+    def _delete(self, item, actor):
+        """Erase an item and every earlier version it replaced (an edit names the version before it in `ref`), each
+        with its own ledger line. Returns the item's own receipt."""
+        chain = [item]
+        while chain[-1]["wire"]:
+            ref = json.loads(chain[-1]["wire"])["env"].get("ref")
+            old = self._item(ref) if ref else None
+            if old is None:
+                break
+            chain.append(old)
+        recs = []
+        for it in chain:
+            if it["status"] != "deleted":
+                self._erase(it["hash"])
+                recs.append(self._append(it["realm"], "delete", it["hash"], actor))
+        return recs[0]
 
     # ---- submit ---------------------------------------------------------------
     def submit(self, wire, ident=None):
@@ -150,15 +223,8 @@ class Server:
                 raise Reject("geo", "path_time")
             if len(env.get("media", [])) > realm.media_per_item or any(m["bytes"] > realm.media_max for m in env.get("media", [])):
                 raise Reject("media")
-        with self.lock:
-            self.c.execute("BEGIN IMMEDIATE")
-            try:
-                out = self._accept(realm, env, h, wire)
-                self.c.execute("COMMIT")
-                return out
-            except BaseException:
-                self.c.execute("ROLLBACK")
-                raise
+        with self._write():
+            return self._accept(realm, env, h, wire)
 
     def _accept(self, realm, env, h, wire):
         kind, R = env["kind"], realm.name
@@ -198,11 +264,11 @@ class Server:
             scope = (env.get("body") or {}).get("scope", "item")
             if scope == "disclosure":
                 self.c.execute("DELETE FROM m_disclosures WHERE subject=?", (target["hash"],))
+                self._unwiped = True
                 return {"hash": h, "receipt": None, "duplicate": False}
             if scope != "item":
                 raise Reject("body", "scope")
-            self._erase(target["hash"])
-            return {"hash": h, "receipt": self._append(R, "delete", target["hash"], "key"), "duplicate": False}
+            return {"hash": h, "receipt": self._delete(target, "key"), "duplicate": False}
         # flag / confirm
         fh = (env.get("body") or {}).get("fh")
         if not isinstance(fh, str) or not HEX64.match(fh):
@@ -271,7 +337,7 @@ class Server:
         if not isinstance(data, dict) or not data or len(data) > 8 or \
                 any(not isinstance(v, str) or len(v) > 500 for v in data.values()):
             raise Reject("body", "disclosure")
-        with self.lock:
+        with self._write():
             it = self._item(subject)
             if it is None or it["status"] not in ("visible", "hidden"):
                 raise Reject("ref")
@@ -281,6 +347,7 @@ class Server:
                 ok = False
             if not ok:
                 raise Reject("signature")
+            self._unwiped = True      # it may replace an earlier version of the contact details
             self.c.execute("INSERT OR REPLACE INTO m_disclosures VALUES(?,?,?,?)",
                            (subject, it["realm"], json.dumps(data), self.now_min()))
             return True
@@ -294,25 +361,18 @@ class Server:
 
     # ---- moderation / retention ---------------------------------------------------------
     def moderate(self, subject, action, operator):
-        """Operator hide / unhide / delete. Always ledgered with the operator's name."""
+        """Operator hide / unhide / delete. Always ledgered with the operator's name. Delete takes the earlier
+        versions too, and also accepts a version an edit has replaced."""
         if action not in ("hide", "unhide", "delete") or not operator.replace("_", "").isalnum():
             raise Reject("moderate")
-        with self.lock:
+        with self._write():
             it = self._item(subject)
-            if it is None or it["status"] not in ("visible", "hidden"):
+            if it is None or it["status"] not in ("visible", "hidden") + (("superseded",) if action == "delete" else ()):
                 raise Reject("ref")
-            self.c.execute("BEGIN IMMEDIATE")
-            try:
-                if action == "delete":
-                    self._erase(subject)
-                else:
-                    self.c.execute("UPDATE m_items SET status=? WHERE hash=?", ("hidden" if action == "hide" else "visible", subject))
-                rec = self._append(it["realm"], action, subject, "op:" + operator)
-                self.c.execute("COMMIT")
-                return rec
-            except BaseException:
-                self.c.execute("ROLLBACK")
-                raise
+            if action == "delete":
+                return self._delete(it, "op:" + operator)
+            self.c.execute("UPDATE m_items SET status=? WHERE hash=?", ("hidden" if action == "hide" else "visible", subject))
+            return self._append(it["realm"], action, subject, "op:" + operator)
 
     def purge(self):
         """Retention: delete items past the realm's retention and media past its media retention. Ledgered as sys:retention."""
@@ -324,21 +384,20 @@ class Server:
                     cutoff = now - realm.retention_days * 1440
                     for (h,) in self.c.execute("SELECT hash FROM m_items WHERE realm=? AND recv<? AND status IN ('visible','hidden','superseded')",
                                                (name, cutoff)).fetchall():
-                        self.c.execute("BEGIN IMMEDIATE")
-                        self._erase(h)
-                        self._append(name, "expire", h, "sys:retention")
-                        self.c.execute("COMMIT")
+                        with self._write():
+                            if self._item(h)["status"] == "deleted":     # its owner got there first
+                                continue
+                            self._erase(h)
+                            self._append(name, "expire", h, "sys:retention")
                         n += 1
                 for mime, days in realm.media_days.items():
                     for item, sha in self.c.execute("SELECT m.item, m.sha256 FROM m_media m JOIN m_items i ON i.hash=m.item "
                                                     "WHERE i.realm=? AND m.mime=? AND m.state=1 AND m.stored<?",
                                                     (name, mime, now - days * 1440)).fetchall():
-                        self.c.execute("UPDATE m_media SET state=2 WHERE item=? AND sha256=?", (item, sha))
-                        if not self.c.execute("SELECT 1 FROM m_media WHERE sha256=? AND state=1", (sha,)).fetchone():
-                            try:
-                                os.remove(self._media_path(sha))
-                            except FileNotFoundError:
-                                pass
+                        with self._write():
+                            self.c.execute("UPDATE m_media SET state=2 WHERE item=? AND sha256=?", (item, sha))
+                            self._gone.add(sha)
+            self._wipe()
         return n
 
     # ---- reads -------------------------------------------------------------------------
