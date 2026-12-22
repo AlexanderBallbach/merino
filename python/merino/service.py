@@ -57,7 +57,7 @@ def handler(server, prefix=""):
                 fn()
             except Reject as e:
                 self.send(429 if e.code == "rate" else 400, {"error": e.code, "detail": e.detail})
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, OverflowError):   # OverflowError: a number SQLite cannot hold
                 self.send(400, {"error": "bad_request"})
             except Exception:   # answer rather than drop the connection; no detail, nothing logged
                 try:

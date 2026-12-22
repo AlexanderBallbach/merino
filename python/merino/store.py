@@ -437,7 +437,7 @@ class Server:
             q += " AND n>=? AND s<=? AND e>=? AND w<=?"
             a += [bbox[0], bbox[2], bbox[1], bbox[3]]
         q += " ORDER BY t DESC LIMIT ?"
-        a.append(min(int(limit), 2000))
+        a.append(max(1, min(int(limit), 2000)))     # SQLite reads a negative LIMIT as "all"
         out = []
         for h, seq, w, recv in self.c.execute(q, a).fetchall():
             marks = dict(self.c.execute("SELECT kind, COUNT(*) FROM m_marks WHERE subject=? GROUP BY kind", (h,)).fetchall())
@@ -469,7 +469,7 @@ class Server:
 
     @_locked
     def ledger(self, realm, start=1, limit=1000):
-        return ledger.rows(self.c, realm, start, limit=min(limit, 5000))
+        return ledger.rows(self.c, realm, max(1, start), limit=max(1, min(limit, 5000)))
 
     # ---- presence (memory only) -------------------------------------------------------------
     def _ptoken(self, realm, token):

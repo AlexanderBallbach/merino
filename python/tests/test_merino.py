@@ -671,6 +671,17 @@ class Lifecycle(ServerBase):
         self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, ref=h))
         self.assertEqual(self.files(), [])
 
+    # ---- limits
+    def test_limits_are_clamped(self):
+        for _ in range(3):
+            self.srv.submit(self.report()[1])
+        self.srv.c.executemany("INSERT INTO m_ledger VALUES('liftcharge',?,'','report','x',0,'key','','')",
+                               [(i,) for i in range(4, 5104)])
+        for n in (-1, 0):
+            self.assertEqual(len(self.srv.query("liftcharge", limit=n)), 1)
+            self.assertEqual(len(self.srv.ledger("liftcharge", limit=n)), 1)
+        self.assertEqual(len(self.srv.ledger("liftcharge", start=-5, limit=10 ** 30)), 5000)
+
 
 
 class LiveTier(unittest.TestCase):
@@ -828,6 +839,27 @@ class Http(ServerBase):
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 urllib.request.urlopen(urllib.request.Request(base + "/v1/submit", json.dumps(bad).encode()))
             self.assertEqual(json.load(cm.exception)["error"], "signature")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_limits_over_http(self):
+        from http.server import ThreadingHTTPServer
+        from merino import service
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), service.handler(self.srv, "/api/merino"))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d/api/merino/v1/liftcharge" % httpd.server_port
+        try:
+            for _ in range(3):
+                self.srv.submit(self.report()[1])
+            for path, key in (("/items?", "items"), ("/ledger?start=-9&", "entries")):
+                for limit, n in ((-1, 1), (0, 1), (2, 2), (10 ** 30, 3)):
+                    got = json.load(urllib.request.urlopen("%s%slimit=%d" % (base, path, limit)))
+                    self.assertEqual(len(got[key]), n, (path, limit))
+            for path in ("/items?since=%d" % 10 ** 30, "/ledger?start=%d" % 10 ** 30, "/items?limit=x"):
+                with self.assertRaises(urllib.error.HTTPError) as cm:
+                    urllib.request.urlopen(base + path)
+                self.assertEqual(cm.exception.code, 400, path)
         finally:
             httpd.shutdown()
             httpd.server_close()
