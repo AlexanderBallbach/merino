@@ -165,11 +165,18 @@ class Server:
         self.c.execute("BEGIN IMMEDIATE")
         try:
             for sha in shas:
+                with contextlib.suppress(FileNotFoundError):      # half-written: uploads finish under this lock
+                    os.remove(self._media_path(sha) + ".tmp")
                 if not self.c.execute("SELECT 1 FROM m_media WHERE sha256=? AND state=1", (sha,)).fetchone():
                     with contextlib.suppress(FileNotFoundError):
                         os.remove(self._media_path(sha))
         finally:
             self.c.execute("COMMIT")
+
+    def _sweep_strays(self):
+        """Files no stored row needs: left by a crash or a failed unlink. Only names this store writes are touched."""
+        names = {f[:64] for _, _, fs in os.walk(self.media_dir) for f in fs if HEX64.match(f[:64]) and f[64:] in ("", ".tmp")}
+        self._unlink(names)
 
     def _drop_media(self, item):
         self._gone |= {r[0] for r in self.c.execute("SELECT sha256 FROM m_media WHERE item=?", (item,)).fetchall()}
@@ -303,17 +310,21 @@ class Server:
                                   "WHERE m.sha256=? AND i.status IN ('visible','hidden')", (sha,)).fetchall()
             if not rows:
                 raise Reject("media", "unreferenced")
-            mime, size, _, rname = rows[0]
-            self._limit(self.realms[rname], "media", ident)
+            self._limit(self.realms[rows[0][3]], "media", ident)
+            rows = [r for r in rows if r[2] != 2]
+            if not rows:
+                raise Reject("media", "expired")      # past media retention: never taken back
+            mime, size = rows[0][:2]
             if len(data) != size or mediamod.sniff(data) != mime or not mediamod.is_clean(data, mime):
                 raise Reject("media", "unclean")
             p = self._media_path(sha)
             os.makedirs(os.path.dirname(p), exist_ok=True)
-            if not os.path.exists(p):
-                with open(p + ".tmp", "wb") as f:
-                    f.write(data)
-                os.replace(p + ".tmp", p)
-            self.c.execute("UPDATE m_media SET state=1, stored=? WHERE sha256=? AND state=0", (self.now_min(), sha))
+            with self._write():      # file and row together, so a purge in another process never sees one alone
+                if not os.path.exists(p):
+                    with open(p + ".tmp", "wb") as f:
+                        f.write(data)
+                    os.replace(p + ".tmp", p)
+                self.c.execute("UPDATE m_media SET state=1, stored=? WHERE sha256=? AND state=0", (self.now_min(), sha))
             return True
 
     @_locked
@@ -406,6 +417,7 @@ class Server:
                         with self._write():
                             self.c.execute("UPDATE m_media SET state=2 WHERE item=? AND sha256=?", (item, sha))
                             self._gone.add(sha)
+            self._sweep_strays()
             self._wipe()
         return n
 

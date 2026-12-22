@@ -630,6 +630,36 @@ class Lifecycle(ServerBase):
     def files(self):
         return [f for _, _, fs in os.walk(self.srv.media_dir) for f in fs]
 
+    def test_expired_media_is_not_taken_back(self):
+        _, _, sha, jpg = self.with_media()
+        self.srv.put_media(sha, jpg)          # a retry of a finished upload is fine
+        self.clock.t += 31 * 86400
+        self.srv.purge()
+        with self.assertRaises(Reject) as cm:
+            self.srv.put_media(sha, jpg)
+        self.assertEqual((cm.exception.code, cm.exception.detail), ("media", "expired"))
+        self.assertEqual(self.files(), [])
+
+    def test_same_bytes_in_a_new_report_are_accepted(self):
+        _, _, sha, jpg = self.with_media()
+        self.clock.t += 31 * 86400
+        self.srv.purge()
+        self.t = timeq.coarsen(timeq.minute(self.clock.t), 5)
+        self.srv.submit(self.noted(os.urandom(32), media_=[envelope.media_entry(jpg, "image/jpeg")]))
+        self.srv.put_media(sha, jpg)
+        self.assertEqual(self.srv.media_bytes(sha), ("image/jpeg", jpg))
+
+    def test_purge_removes_stray_files_only(self):
+        _, _, sha, _ = self.with_media()
+        stray = "ab" * 32
+        d = os.path.join(self.srv.media_dir, "ab")
+        os.makedirs(d, exist_ok=True)
+        for name in (stray, stray + ".tmp", "README"):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(b"x")
+        self.srv.purge()
+        self.assertEqual(sorted(self.files()), sorted([sha, "README"]))   # not ours: left alone
+
     def test_failed_delete_keeps_the_file(self):
         seed, h, sha, jpg = self.with_media()
         real = self.srv._append
