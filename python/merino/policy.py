@@ -80,7 +80,7 @@ def lc_body(kind, b):
 # report at once, so the per-address ceiling sits far above one person's use. The tighter fences are per spotter
 # account (sending needs one) and nginx's 20 a minute per address in front.
 LC_RATE = {"submit": (240, 3600), "change": (240, 3600), "media": (480, 3600), "flag": (60, 3600),
-           "disclose": (60, 3600), "presence": (2400, 3600)}   # a sharing phone updates every few minutes
+           "disclose": (60, 3600), "presence": (2400, 3600)}   # a sharing phone sends 30 an hour
 
 LIFTCHARGE = Realm("liftcharge", time_gran=5, body=lc_body, media_max=20_000_000,
                    media_days={"image/jpeg": 30, "image/png": 30, "video/mp4": 14},

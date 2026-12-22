@@ -53,7 +53,7 @@ One file, `/var/lib/merino/merino.db` (WAL), plus a media directory.
 |---|---|---|
 | `m_items` | One row per accepted envelope | `hash` (PK) = sha256(c14n(envelope)); `key` = signer's per-report public key; `t` observation minute; `recv` receipt minute; `seq` ledger position; `status` ∈ visible / hidden / superseded / deleted; `wire` = the signed envelope, **set to NULL on delete**; `s,w,n,e` = bounding box in microdegrees for map queries |
 | `m_media` | Media committed to by an envelope | `state` 0 awaiting upload, 1 stored, 2 expired; keyed `(item, sha256)`; bytes live at a path derived from the sha |
-| `m_marks` | Flags and confirms | `fh = sha256(install secret ‖ subject)`, so one install's marks on one item de-duplicate, and marks on different items are unlinkable. 3 distinct flags auto-hide (`sys:flags`) |
+| `m_marks` | Flags and confirms | `fh = sha256(install secret ‖ subject)`, so one install's marks on one item de-duplicate, and marks on different items are unlinkable. 3 distinct flags auto-hide (`sys:flags`). `kind` is `flag`, `confirm` or `flag_ok` (a flag an operator reviewed by unhiding: not counted, still blocks a repeat). Flags move to the new version on an edit |
 | `m_disclosures` | Opt-in contact details for an agency (e.g. NWS) | Signed by the item's key; never in a public response; erased with the item |
 | ledger tables | Hash chain (`ledger.py`) | One row per accepted action, signed receipt per entry |
 
@@ -63,9 +63,10 @@ to disk; presence is a pre-snapped `town` cell with a 15-minute TTL; the live
 tier in `live.py` is a pre-snapped `block` cell, also 15 minutes, held by the
 host process that authenticates the account). Limits
 count per client address, with every IPv6 /64 counted as one address (a phone
-gets a whole /64, so a full v6 address would be no limit). Each realm has four
+gets a whole /64, so a full v6 address would be no limit). Each realm has six
 buckets: `submit` (new items), `change` (edits and deletes of your own items,
-so tidying never costs a new report), `media` and `flag` (flags + confirms).
+so tidying never costs a new report), `media`, `flag` (flags + confirms),
+`presence` (updates; stopping is never limited) and `disclose`.
 The LiftCharge realm's `submit` ceiling is 240/h, because carriers put many
 phones behind one IPv4 address and an outbreak is when they all report.
 
@@ -74,12 +75,19 @@ Media bytes are served `Cache-Control: private, max-age=3600`: a hidden or
 deleted item's photo must stop being served, so no shared cache may keep it.
 An unexpected error answers 500 `{"error":"server"}` with no detail.
 
+Deleted text must not linger in the files. `secure_delete` zeroes freed bytes,
+and the write-ahead log is truncated after every erase; if another process is
+reading at that moment, the next write or the hourly purge does it. A database
+last written by an engine without this is vacuumed once, at the first start
+(`user_version` 1 marks it done).
+
 ### Item lifecycle
 
 ```
 submit ──► visible ──► superseded   (edit: new envelope with ref=old, same key, SAME geo)
               │  └───► hidden       (3 flags → sys:flags, or operator hide; unhide reverses)
-              ├──────► deleted      (owner `delete` envelope, or operator): wire := NULL, media removed
+              ├──────► deleted      (owner `delete` envelope, or operator): wire := NULL, media removed,
+              │                      and the same for every earlier version it replaced
               └──────► deleted      (retention: `expire`, sys:retention)
 ```
 
@@ -140,16 +148,16 @@ endorsed. The ledger is public and holds hashes only.
 | Flow | Device | Server |
 |---|---|---|
 | **Submit** | Reduce geometry, round time, clean media, build envelope with fresh per-report key, sign | Verify v/realm/kind, signature, grid, time granularity/window, body schema, rate limit → store → ledger append → return signed receipt |
-| **Media** | `PUT /v1/media/<sha>` after the envelope is accepted | Refuse bytes no live envelope references, wrong hash, or unclean files (EXIF/GPS, metadata atoms) |
-| **Edit** | New envelope with `ref` = old hash, signed by the same key, same geometry | Old → `superseded`, `supersede` ledger entry |
-| **Delete** | `delete` envelope (`ref`) signed by the item's key | `wire := NULL`, media and disclosure erased, `delete` ledger entry |
-| **Flag / confirm** | Throwaway key, `fh` computed locally | De-duplicate by `fh`; ≥3 flags auto-hide |
+| **Media** | `PUT /v1/media/<sha>` after the envelope is accepted | Refuse bytes no live envelope references, wrong hash, expired, or unclean files (EXIF/GPS, metadata atoms) |
+| **Edit** | New envelope with `ref` = old hash, signed by the same key, same geometry | Old → `superseded`, `supersede` ledger entry; flags carry over, confirms do not |
+| **Delete** | `delete` envelope (`ref`) signed by the item's key | The item and every earlier version: `wire := NULL`, media and disclosure erased, one `delete` ledger entry each |
+| **Flag / confirm** | Throwaway key, `fh` computed locally | De-duplicate by `fh`; ≥3 unreviewed flags auto-hide |
 | **Disclose** | Contact details signed with the item key | Stored privately; revoked by `delete` with scope `disclosure` |
-| **Presence** (opt-in) | Sends `town`-snapped cell + a token | In memory, 15 min; visible only to others who are sharing |
+| **Presence** (opt-in) | Sends `town`-snapped cell + a token | In memory, 15 min, cleared by a timer; visible only to others who are sharing |
 | **Live tier** (opt-in, `presence_live` realms) | Signed-in person sends a `block`-snapped point, heading/10°, speed/5 mph, or `hidden` (+ a county they chose); hides near saved places on the device | `live.Live` in the host's process (LiftCharge: `lcspotter`, `/api/spotter/live`), which checks the account first; memory only, 15 min, delete on stop/hide; listed to signed-in people only. No route in `service.py`, since Merino has no accounts |
 | **Lookup relay** (opt-in) | Rewrites third-party weather/geocoding/map requests to `/px/<host>/…` on `app.liftcharge.co` (CT100 → CT139 nginx) or the Atlas vhost (CT100) | Fixed allow-list of upstream hosts, others 404; no client headers forwarded, fixed User-Agent, Set-Cookie dropped, `access_log off`. Hides the phone from those providers; Merino itself does not depend on it |
 | **Moderate** | — | `merino moderate HASH hide\|unhide\|delete OPERATOR`; always ledgered with the operator name |
-| **Retention** | — | Hourly `merino purge`: items past `retention_days` → `expire`; media past its per-mime days removed (envelope keeps the hash) |
+| **Retention** | — | Hourly `merino purge`: items past `retention_days` → `expire`; media past its per-mime days removed (envelope keeps the hash); stray files removed; WAL truncated |
 | **Audit** | — | `merino audit URL REALM` walks `/head` and `/ledger` |
 
 ## 7. Public API (`service.py`, behind `--prefix /api/merino`)
@@ -171,8 +179,8 @@ limiting and never stores.
 
 | Key | Where | Purpose | Backup |
 |---|---|---|---|
-| `liftcharge.seed` | CT139 `/etc/merino/` (0600, `merino`) | Signs LiftCharge ledger receipts | Copy in `/root/.credentials/merino/`; **not** in the nightly `backup-liftcharge` (deliberately) |
-| `aether.seed` | CT109 `/root/.credentials/merino/` | Signs Aether ledger receipts (`pg-sign`) | Offline copy via `VAULTWARDEN-IMPORT.txt` (owner action, see OPERATIONS.md) |
+| `liftcharge.seed` | CT139 `/etc/merino/` (0600, `merino`) | Signs LiftCharge ledger receipts | Copies in `/root/.credentials/merino/` and the key archive on Main-Storage; **not** in the nightly `backup-liftcharge` (deliberately) |
+| `aether.seed` | CT109 `/root/.credentials/merino/` | Signs Aether ledger receipts (`pg-sign`) | Key archive on Main-Storage; offline copy via `VAULTWARDEN-IMPORT.txt` (owner action, see OPERATIONS.md) |
 | `accounts.hmac` | CT139 `/etc/merino/`, copy on CT109 | HMAC for opt-in accounts (not yet used by anything) | As above |
 | Per-report seeds | Device only | Prove ownership for edit/delete | None; lose the phone, lose the ability to edit |
 | Install secret | Device only | Flag/confirm de-dup hash | None |
@@ -184,9 +192,12 @@ Keys are never committed (`.gitignore` blocks `*.seed`, `*.hmac`).
 ## 9. Backups and what they cover
 
 - `/usr/local/sbin/backup-liftcharge` (CT109, nightly) covers the spotter DB,
-  photos, feedback, `merino.db` and the media tree. It excludes realm keys.
-- Aether ledger rows are in the Supabase `pg_dumpall` taken to
-  `Main-Storage/backups/supabase`.
+  photos, feedback, `merino.db` and the media tree. It excludes realm keys. The
+  database is copied with SQLite's backup API, so it is consistent while the
+  service runs. The last 14 archives are kept, so **a deleted report can survive
+  in a backup for up to 14 nights**.
+- Aether ledger rows are in the weekly vzdump of CT103. `Main-Storage/backups/supabase`
+  holds only the dumps taken by hand before a schema change.
 - Because the ledger is public, any auditor's copy is also a backup of the chain.
 
 ## 10. Threat model mapping
@@ -208,3 +219,8 @@ Keys are never committed (`.gitignore` blocks `*.seed`, `*.hmac`).
   throwaway cluster (`sql/test.py`) but not yet against production traffic.
 - Accounts are specified (SPEC 9) but not implemented.
 - Nothing yet mirrors the public ledger off-site automatically.
+- `merino audit` trusts the public key the server names unless it is given
+  `--pin PUB`, so an unpinned audit does not catch a server that swapped its key
+  and re-signed the chain.
+- A flag is bound to one version's hash, so one account that flags a report and
+  then its edit counts twice towards the automatic hide.

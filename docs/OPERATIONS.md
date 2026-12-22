@@ -8,7 +8,7 @@ LiftCharge, `CT103` Supabase, `CT109` management).
 
 | Thing | Value |
 |---|---|
-| Code | `/opt/merino/merino/*.py` (a copy of `python/merino/`, **no git, no VERSION file**; compare with `diff -r python/merino /opt/merino/merino`) |
+| Code | `/opt/merino/merino/*.py` (a copy of `python/merino/`, no git; `/opt/merino/VERSION` holds the commit; compare with `diff -r python/merino /opt/merino/merino`) |
 | Service | `lcmerino.service` — `python3 -m merino serve --db /var/lib/merino/merino.db --media /var/lib/merino/media --keys /etc/merino --realms liftcharge --prefix /api/merino`, user `merino`, port `127.0.0.1:8795`, hardened (`ProtectSystem=strict`, `NoNewPrivileges`) |
 | Purge | `lcmerino-purge.timer` hourly → `merino purge` (retention + media expiry, ledgered as `sys:retention`) |
 | Keys | `/etc/merino/liftcharge.seed`, `accounts.hmac` (0600, owner `merino`) |
@@ -29,8 +29,15 @@ ssh -4 192.168.1.184 "echo $(git rev-parse --short HEAD) > /opt/merino/VERSION"
 python3 -m merino audit https://app.liftcharge.co/api/merino liftcharge --ipv4   # from python/
 ```
 
-Restarting drops only in-memory state (rate limits, presence). Always run the
-audit afterwards: it must print `ok N entries`.
+`lcspotter` imports `live.py`, `policy.py` and what they use from the same
+package: restart it too when one of those changed. Restarting drops only
+in-memory state (rate limits, presence, the live tier). Always run the audit
+afterwards: it must print `ok N entries`. To roll back, copy the `.bak-` folder
+back over the package and restart the same services.
+
+The audit checks the ledger against the key the server names. Add `--pin PUB`,
+with the key `merino keygen` prints for the seed copy on CT109, to also prove the
+server still signs with the right key.
 
 `--ipv4` is needed from CT109 (IPv6 with no route hangs for 60 s). Cloudflare
 returns 403 to the default Python User-Agent, so the audit sends
@@ -45,13 +52,18 @@ ssh 192.168.1.184 'cd /opt/merino && sudo -u merino python3 -m merino moderate \
 ```
 
 Every action is ledgered with `op:<operator>`; `delete` erases the stored
-envelope and its media.
+envelope and its media, for the version named and every one before it. `unhide`
+marks the current flags as reviewed, so it takes three new ones to hide the
+report again.
 
 ### Restore
 
-Restore `merino.db` and `media/` from the nightly archive, put the seed back at
+Stop `lcmerino` and `lcmerino-purge.timer`, and move the old `merino.db`,
+`merino.db-wal` and `merino.db-shm` away **together**: a restored `merino.db`
+beside an old WAL is corrupted by it. Restore `merino.db` and `media/` from the nightly archive, put the seed back at
 `/etc/merino/liftcharge.seed` (0600, `merino`), start the service, then run the
-audit. The ledger is public, so an auditor's copy can verify a restored chain
+audit, and start the timer. Reports deleted since that night come back with the
+archive: delete them again. The ledger is public, so an auditor's copy can verify a restored chain
 and show exactly which entries were lost.
 
 ## 2. Aether realm (CT103 Postgres, signed from CT109)

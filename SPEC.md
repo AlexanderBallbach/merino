@@ -236,7 +236,12 @@ check the hash and then check the bytes are clean; it never rewrites them
 - `delete`, `flag` and `confirm` carry `ref` (the target's envelope hash) and no `geo`.
   A `report`/`path`/`polygon` may also carry `ref`: it **supersedes** (edits) the
   target, must be signed by the target's key, and must carry the target's exact
-  `geo` (4.7).
+  `geo` (4.7). Flags on the target, reviewed ones included, carry over to the
+  new version, so an edit cannot shed them; confirms do not, since they vouched
+  for the old text. An `fh` is bound to one hash, so an account that flagged the
+  old version can flag the new one once more.
+- A `delete` erases its target **and every earlier version** the target replaced.
+  Naming a replaced version erases that one and those before it, not the newer.
 - `delete` body may be `{"scope": "disclosure"}` to revoke only a disclosure.
 - Bodies are realm policy (`policy.py`). The `liftcharge` report body is `type` (1 to 5 distinct known types joined by " + "; 3 until 2026-12-14),
   optional `magnitude` (text, 40) and `notes` (500), plus optional structured sizes
@@ -286,8 +291,9 @@ phones); both are explained to the user as linking their reports.
 The envelope commits to each file's `sha256`, `mime` and size. After it is
 accepted the client `PUT`s the bytes; the server refuses bytes that no live
 envelope references, that do not hash to the committed value, or that are not
-clean (SPEC 6). Orphan uploads are therefore impossible, and deleting an item
-deletes its files.
+clean (SPEC 6), and bytes whose retention has ended (`media`/`expired`), so an
+old photo cannot come back. Deleting an item deletes its files, after the
+deletion is committed; retention also removes any file no stored item needs.
 
 ### Disclosures
 
@@ -322,22 +328,28 @@ and — if missing from the public feed — was removed by a recorded action, no
 silently.
 
 Moderation is part of custody: hiding, unhiding and deleting are ledgered with
-the operator's name.
+the operator's name. Unhiding marks the item's flags as reviewed: they stop
+counting towards the automatic hide, and their authors cannot flag that version
+again. A delete that erases several versions appends one `delete` entry for
+each; the receipt returned is the one for the version named.
 
 ## 9. What a server may keep
 
 | Data | Kept | Never |
 |---|---|---|
-| Envelope + signature | Until deleted or retention ends | — |
+| Envelope + signature | Until deleted or retention ends; then also cleared from free database pages and the write-ahead log, not only unlinked | — |
 | Media | Realm retention | Original (uncleaned) files |
 | Ledger | Forever (hashes only) | Content |
 | Rate-limit state | In memory, keyed by HMAC with a secret rotated daily and never written to disk | IPs, device ids on disk |
 | Flags | sha256(install id + envelope hash), or in an attested realm (4.3a) a host HMAC of account + envelope hash, so one person's flags on different reports are unlinkable | Raw install ids, account ids |
 | Accounts (opt-in) | HMAC of email / OAuth subject, report links the user chose | Plain emails used only for sign-in |
 | Disclosures (opt-in contact details for an agency) | Until revoked; never in a public response | Anything the user did not type |
-| Live presence (opt-in) | `town` cell sent already snapped, in memory only, 15 minutes; visible only to others who are sharing | History, the fix itself |
+| Live presence (opt-in) | `town` cell sent already snapped, in memory only, 15 minutes, then dropped within a minute whether or not anyone asks; visible only to others who are sharing | History, the fix itself |
 | Live tier (opt-in, realm `presence_live`, 4.8) | Display name + `block` cell sent already snapped, heading/speed rounded, or a county the person chose; in memory only, 15 minutes; visible to signed-in people of the realm | History, the fix itself, anything about hidden zones |
 | Access logs | Method, path without query, status | Client IP, query strings |
+
+Submitting, changing, media, marks, presence and disclosures are each rate
+limited per client address. Stopping presence never is.
 
 ## 10. Conformance
 
