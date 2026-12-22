@@ -682,6 +682,38 @@ class Lifecycle(ServerBase):
             self.assertEqual(len(self.srv.ledger("liftcharge", limit=n)), 1)
         self.assertEqual(len(self.srv.ledger("liftcharge", start=-5, limit=10 ** 30)), 5000)
 
+    def test_presence_forgets_without_a_reader(self):
+        cell = geo.snap(44985072, -93214144, 5000)
+        for i in range(50):
+            self.srv.presence("liftcharge", "%020d" % i, *cell)
+        self.clock.t += 10 * 60
+        self.srv.presence("liftcharge", "%020d" % 0, *cell)     # refreshed: stays
+        self.clock.t += 6 * 60
+        self.srv.presence("liftcharge", "n" * 20, *cell)
+        self.assertEqual(len(self.srv._presence), 2)
+        self.clock.t += 16 * 60
+        self.srv.presence_expire()                              # what the service's timer calls
+        self.assertEqual(self.srv._presence, {})
+
+    def test_presence_and_disclose_are_limited_stop_is_not(self):
+        lc = policy.LIFTCHARGE
+        old = lc.rate
+        lc.rate = dict(old, presence=(2, 3600), disclose=(2, 3600))
+        cell = geo.snap(44985072, -93214144, 5000)
+        try:
+            for i in range(2):
+                self.srv.presence("liftcharge", "%020d" % i, *cell, ident="9.9.9.9")
+            self.assertRaisesRegex(Reject, "rate", self.srv.presence, "liftcharge", "%020d" % 2, *cell, ident="9.9.9.9")
+            self.srv.presence("liftcharge", "%020d" % 2, *cell, ident="8.8.8.8")
+            for _ in range(5):
+                self.srv.presence_stop("liftcharge", "%020d" % 0)
+            h = self.srv.submit(self.report()[1])["hash"]
+            for _ in range(2):
+                self.assertRaisesRegex(Reject, "signature", self.srv.disclose, h, {"a": "b"}, "AAAA", "9.9.9.9")
+            self.assertRaisesRegex(Reject, "rate", self.srv.disclose, h, {"a": "b"}, "AAAA", "9.9.9.9")
+        finally:
+            lc.rate = old
+
 
 
 class LiveTier(unittest.TestCase):
@@ -861,6 +893,33 @@ class Http(ServerBase):
                     urllib.request.urlopen(base + path)
                 self.assertEqual(cm.exception.code, 400, path)
         finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_presence_over_http(self):
+        from http.server import ThreadingHTTPServer
+        from merino import service
+        lc, old = policy.LIFTCHARGE, policy.LIFTCHARGE.rate
+        lc.rate = dict(old, presence=(1, 3600), disclose=(1, 3600))
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), service.handler(self.srv, "/api/merino"))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d/api/merino/v1/" % httpd.server_port
+
+        def post(path, body, ip):
+            r = urllib.request.Request(base + path, json.dumps(body).encode(), {"X-Real-IP": ip})
+            try:
+                return urllib.request.urlopen(r).status
+            except urllib.error.HTTPError as e:
+                return e.code
+        cell = geo.snap(44985072, -93214144, 5000)
+        here = {"realm": "liftcharge", "token": "a" * 20, "lat": cell[0], "lon": cell[1]}
+        try:
+            self.assertEqual([post("presence", here, ip) for ip in ("9.9.9.9", "9.9.9.9", "8.8.8.8")], [200, 429, 200])
+            self.assertEqual(post("presence", {"realm": "liftcharge", "token": "a" * 20, "stop": True}, "9.9.9.9"), 200)
+            bad = {"subject": self.srv.submit(self.report()[1])["hash"], "data": {"a": "b"}, "sig": "AAAA"}
+            self.assertEqual([post("disclose", bad, ip) for ip in ("9.9.9.9", "9.9.9.9", "8.8.8.8")], [400, 429, 400])
+        finally:
+            lc.rate = old
             httpd.shutdown()
             httpd.server_close()
 

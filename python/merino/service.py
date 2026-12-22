@@ -12,6 +12,8 @@
 """
 import json
 import re
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -73,14 +75,14 @@ def handler(server, prefix=""):
                 if p == "/v1/submit":
                     self.send(200, server.submit(d, self.ident()))
                 elif p == "/v1/disclose":
-                    server.disclose(d["subject"], d["data"], d["sig"])
+                    server.disclose(d["subject"], d["data"], d["sig"], self.ident())
                     self.send(200, {"ok": True})
                 elif p == "/v1/presence":
                     if d.get("stop"):
                         server.presence_stop(d["realm"], d["token"])
                         self.send(200, {"ok": True})
                     else:
-                        cell = server.presence(d["realm"], d["token"], int(d["lat"]), int(d["lon"]))
+                        cell = server.presence(d["realm"], d["token"], int(d["lat"]), int(d["lon"]), self.ident())
                         self.send(200, {"cell": list(cell)})
                 else:
                     self.send(404, {"error": "not_found"})
@@ -130,5 +132,12 @@ def handler(server, prefix=""):
     return H
 
 
+def expire_presence(server, every=60):
+    while True:
+        time.sleep(every)
+        server.presence_expire()
+
+
 def serve(server, host="127.0.0.1", port=8795, prefix=""):
+    threading.Thread(target=expire_presence, args=(server,), daemon=True).start()
     ThreadingHTTPServer((host, port), handler(server, prefix)).serve_forever()

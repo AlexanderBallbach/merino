@@ -350,7 +350,7 @@ class Server:
             return None
 
     # ---- disclosures ---------------------------------------------------------------
-    def disclose(self, subject, data, sig):
+    def disclose(self, subject, data, sig, ident=None):
         """Opt-in, revocable contact details tied to one item, signed by that item's key. Never public."""
         if not isinstance(data, dict) or not data or len(data) > 8 or \
                 any(not isinstance(v, str) or len(v) > 500 for v in data.values()):
@@ -359,6 +359,7 @@ class Server:
             it = self._item(subject)
             if it is None or it["status"] not in ("visible", "hidden"):
                 raise Reject("ref")
+            self._limit(self.realms[it["realm"]], "disclose", ident)
             try:
                 ok = ed25519.verify(unb64u(it["key"]), DISCLOSE_DOMAIN + subject.encode() + b"\n" + c14n.encode(data), unb64u(sig))
             except c14n.C14nError:
@@ -477,13 +478,28 @@ class Server:
             raise Reject("presence", "token")
         return hmac.new(self._psecret, ("%s:%s" % (realm, token)).encode(), hashlib.sha256).digest()[:16]
 
-    def presence(self, realm, token, lat_e6, lon_e6):
+    def presence_expire(self):
+        """Forget whoever has not updated for PRESENCE_TTL_S. Entries are kept oldest first (an update re-inserts), so
+        this stops at the first live one. Runs on every presence call, and from a timer in service.serve: a position
+        must not outlive its 15 minutes just because nobody else is sharing."""
+        with self.lock:
+            now = self.clock()
+            while self._presence:
+                k = next(iter(self._presence))
+                if self._presence[k][2] + PRESENCE_TTL_S >= now:
+                    break
+                del self._presence[k]
+
+    def presence(self, realm, token, lat_e6, lon_e6, ident=None):
         """Opt-in live position. The device sends a town cell centre (it never sends the fix); kept only in
         memory, for 15 minutes after the last update; token is a random per-session value held in RAM too."""
         if realm not in self.realms or not geo.valid(lat_e6, lon_e6) or not geo.on_grid(lat_e6, lon_e6, geo.LEVELS["town"]):
             raise Reject("presence", "send a town cell centre")
         k = self._ptoken(realm, token)
+        self._limit(self.realms[realm], "presence", ident)
         with self.lock:
+            self.presence_expire()
+            self._presence.pop(k, None)
             self._presence[k] = (realm, (lat_e6, lon_e6), self.clock())
         return lat_e6, lon_e6
 
@@ -498,9 +514,7 @@ class Server:
         me = self._ptoken(realm, token)
         now, cells = self.clock(), {}
         with self.lock:
-            for k, (r, cell, at) in list(self._presence.items()):
-                if at + PRESENCE_TTL_S < now:
-                    del self._presence[k]
+            self.presence_expire()
             if me not in self._presence or self._presence[me][0] != realm:
                 return []
             for k, (r, cell, at) in self._presence.items():

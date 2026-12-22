@@ -19,7 +19,8 @@ class Realm:
     # Per client address (an IPv6 /64 counts as one address). "change" = edits (supersede) and deletes, kept out of
     # "submit" so tidying your own reports never costs a new one.
     rate: dict = field(default_factory=lambda: {"submit": (30, 3600), "change": (60, 3600), "media": (60, 3600),
-                                                "flag": (60, 3600)})
+                                                "flag": (60, 3600), "disclose": (30, 3600),
+                                                "presence": (240, 3600)})
     keep_path_time: bool = True
     media_days: dict = field(default_factory=dict)   # mime -> days the bytes are kept (the envelope keeps the hash)
     presence_live: bool = False            # live tier (live.py, SPEC 4.8): signed-in road-level sharing; off by default
@@ -78,7 +79,8 @@ def lc_body(kind, b):
 # Rates (2026-12-03): carriers put many phones behind one IPv4 address, and an outbreak is exactly when they all
 # report at once, so the per-address ceiling sits far above one person's use. The tighter fences are per spotter
 # account (sending needs one) and nginx's 20 a minute per address in front.
-LC_RATE = {"submit": (240, 3600), "change": (240, 3600), "media": (480, 3600), "flag": (60, 3600)}
+LC_RATE = {"submit": (240, 3600), "change": (240, 3600), "media": (480, 3600), "flag": (60, 3600),
+           "disclose": (60, 3600), "presence": (2400, 3600)}   # a sharing phone updates every few minutes
 
 LIFTCHARGE = Realm("liftcharge", time_gran=5, body=lc_body, media_max=20_000_000,
                    media_days={"image/jpeg": 30, "image/png": 30, "video/mp4": 14},
