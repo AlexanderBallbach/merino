@@ -4,7 +4,7 @@
     python3 -m merino keygen  --keys K --realm R          # creates K/R.seed (0600) if missing, prints the public key
     python3 -m merino purge   --db D --media M --keys K   # retention; run daily from a timer
     python3 -m merino moderate --db D --media M --keys K HASH hide|unhide|delete OPERATOR
-    python3 -m merino audit   URL REALM [--ipv4]          # fetch a server's ledger and check every link + signature
+    python3 -m merino audit   URL REALM [--ipv4] [--pin PUB]   # fetch a server's ledger and check every link + signature
                                                           # (--ipv4: hosts with IPv6 but no v6 route hang otherwise)
     python3 -m merino pg-sign --keys K --realm R -- PSQL_ARGS...
                                                           # sign merino.ledger rows in Postgres (sql/merino.sql);
@@ -77,6 +77,8 @@ def main(argv=None):
     au.add_argument("url")
     au.add_argument("realm")
     au.add_argument("--ipv4", action="store_true", help="resolve the server to IPv4 only (hosts with IPv6 but no route to it hang)")
+    au.add_argument("--pin", metavar="PUB", help="the realm's public key as you already know it (keygen prints it); without "
+                                                 "it the audit trusts whatever key the server names")
     pg = sub.add_parser("pg-sign")
     pg.add_argument("--keys", required=True)
     pg.add_argument("--realm", required=True)
@@ -113,6 +115,9 @@ def main(argv=None):
             req = urllib.request.Request(url, headers={"User-Agent": "merino-audit/1"})
             return json.load(urllib.request.urlopen(req, timeout=30))
         head = fetch("%s/v1/%s/head" % (base, a.realm))
+        if a.pin and head["pub"] != a.pin:
+            print("KEY MISMATCH: the server signs with", head["pub"])
+            return 1
         pub, start, prev, n = unb64u(head["pub"]), 1, ledger.ZERO, 0
         while True:
             rows = fetch("%s/v1/%s/ledger?start=%d" % (base, a.realm, start))["entries"]

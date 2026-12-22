@@ -943,6 +943,10 @@ class Http(ServerBase):
                 rc = main(["audit", base, "liftcharge", "--ipv4"])
             self.assertEqual(rc, 0)
             self.assertIn("ok 2 entries", out.getvalue())
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["audit", base, "liftcharge", "--pin", self.srv.head("liftcharge")["pub"]]), 0)
+                self.assertEqual(main(["audit", base, "liftcharge", "--pin", envelope.b64u(bytes(32))]), 1)
+            self.assertIn("KEY MISMATCH", out.getvalue())
         finally:
             socket.getaddrinfo = gai
             httpd.shutdown()
