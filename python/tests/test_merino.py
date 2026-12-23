@@ -223,6 +223,7 @@ class Server(ServerBase):
         self.assertIsNone(policy.lc_body("report", {"type": five}))
         self.assertEqual(policy.lc_body("report", {"type": six}), "body.type")
         self.assertEqual(policy.lc_body("report", {"type": "Hail + Hail"}), "body.type")
+        self.assertIsNone(policy.lc_body("report", {"type": "Cool cloud", "magnitude": "Mammatus"}))
 
     def test_lc_sizes(self):
         ok = [{"type": "Hail", "magnitude": "1.75 in", "hail_in100": 175},

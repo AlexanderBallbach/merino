@@ -31,7 +31,7 @@ class Realm:
 
 # --- LiftCharge / Storm Spotter -------------------------------------------------
 LC_TYPES = {"Tornado", "Funnel cloud", "Wall cloud", "Hail", "Damaging wind", "Flash flood", "Lightning",
-            "Heavy rain", "Snow / ice", "Other"}
+            "Heavy rain", "Snow / ice", "Other", "Cool cloud"}
 
 
 LC_MAX_TYPES = 5   # raised from 3 on 2026-12-14 (owner feedback: a supercell report is more than three things)
