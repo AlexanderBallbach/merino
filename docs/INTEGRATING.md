@@ -40,6 +40,16 @@ Either way: apps share code, **never accounts or data**. One realm per app.
    only a `psql` pipe to the DB.
 4. Verify end to end with `sql/test.py` and by auditing the published ledger.
 
+### Held records (SPEC 11)
+
+For things people keep on their account and publish in part. Make two tables:
+the held one, readable by its owner alone, and the public one, readable by
+everyone and writable by nobody. An `AFTER` trigger on the first derives the
+second in the same transaction, with `merino.held_geo` for the place,
+`merino.held_subject` for the ledger subject and `merino.ledger_append` for the
+entry. Test it as a stranger and as another account, not only as the owner. The
+Aether Guild web app is the example (`server/guild.sql` in its repository).
+
 ## 3. The client (Kotlin, JVM/Android)
 
 `kotlin/src/main/kotlin/org/merino/*.kt` is pure Kotlin with no Android
@@ -65,7 +75,7 @@ Python, regenerate, then fix the other implementations until they pass.
 
 ## 5. Checklist before shipping an integration
 
-- [ ] Nothing leaves the device more precise than the realm's `min_prec`.
+- [ ] Nothing leaves the device more precise than the realm's `min_prec` (held records, SPEC 11, excepted).
 - [ ] No IPs, install ids, emails or user ids in any table, log or ledger row.
 - [ ] Deletes erase content (`wire`/row body) and media; only the hash remains.
 - [ ] Placed geometry is immutable (envelope `ref` edits must repeat `geo`).

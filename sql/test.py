@@ -3,7 +3,7 @@
 Usage: python3 sql/test.py            (needs initdb/pg_ctl/psql, runs as the postgres user if root)
        python3 sql/test.py --dsn ...  (an existing scratch database; never point this at production)
 """
-import glob, json, os, shutil, subprocess, sys, tempfile
+import glob, hashlib, json, os, shutil, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 V = lambda n: json.load(open(os.path.join(ROOT, "vectors", n + ".json")))
@@ -53,6 +53,17 @@ def cases():
         yield "keyed%d_floor" % i, "merino.check_geo(%s, %d) = 'precision'" % (jl(g), r[2] + 1)
     yield "keyed_exact", "merino.check_geo('{\"type\":\"point\",\"p\":[4,4],\"prec\":1,\"mode\":\"keyed\"}', 1) = 'mode'"
     yield "mode_other", "merino.check_geo('{\"type\":\"point\",\"p\":[0,0],\"prec\":100,\"mode\":\"x\"}', 1) = 'mode'"
+    # held records (SPEC 11): the published spot is the vector's cell centre, passes the ordinary re-check, and hides the input
+    for i, (la, lo, m, lc, oc) in enumerate(V("snaps")["rows"]):
+        if m > 1:
+            g = "merino.held_geo(%d / 1e6::float8, %d / 1e6::float8, %d)" % (la, lo, m)
+            yield "held%d" % i, "%s -> 'p' = '[%d,%d]'::jsonb and merino.check_geo(%s, 100) is null" % (g, lc, oc, g)
+    yield "held_none", "merino.held_geo(1, 1, null) is null and merino.held_geo(null, null, 5000) is null"
+    for name, args in (("exact", "1, 1, 1"), ("size", "1, 1, 7"), ("range", "91, 1, 5000"), ("nan", "'NaN', 1, 5000")):
+        yield "held_" + name, "pg_temp.refuses($q$select merino.held_geo(%s)$q$)" % args
+    held = {"t": "x.y", "id": "1", "nonce": "n", "body": {"title": "Caf\u00e9\n", "geo": None}}
+    sha = hashlib.sha256(json.dumps(held, sort_keys=True, separators=(",", ":"), ensure_ascii=False).replace("\\n", "\\u000a").encode()).hexdigest()
+    yield "held_subject", "merino.held_subject('x.y', '1', 'n', %s) = '%s'" % (jl(held["body"]), sha)
     yield "extra", "merino.check_geo('{\"type\":\"point\",\"p\":[4,4],\"prec\":1,\"x\":1}', 1) = 'point'"
 
 
@@ -68,6 +79,8 @@ def ledger_sql():
 def run(psql):
     body = ["\\set ON_ERROR_STOP 1", open(os.path.join(ROOT, "sql", "merino.sql")).read(), "create function pg_temp.rejects(t text) returns boolean language plpgsql as $$ begin "
             "perform merino.c14n(t::jsonb); return false; exception when invalid_parameter_value then return true; end $$;",
+            "create function pg_temp.refuses(q text) returns boolean language plpgsql as $$ begin "
+            "execute q; return false; exception when others then return true; end $$;",
             "\\pset tuples_only on", "\\pset format unaligned"]
     for label, expr in cases():
         body.append("select (%s)::text || ' %s';" % (expr, label))

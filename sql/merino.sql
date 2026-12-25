@@ -263,3 +263,34 @@ create or replace function merino.minute(ts timestamptz, gran int) returns bigin
 language sql stable strict parallel safe as $$
   select merino.fdiv(floor(extract(epoch from ts) / 60)::bigint, gran) * gran
 $$;
+
+-- SPEC 11: held records ---------------------------------------------------------
+-- A record an account keeps on the server for itself, with a public part its owner chose. The application owns both
+-- tables; these functions make the public part's geometry and its ledger subject.
+
+-- The one place where a server reduces a location: the exact spot of a held record stays in the private row and only
+-- this comes out. A null spot or a null cell size gives null, which publishes no place. "exact" (1) is refused, so a
+-- held spot cannot be published by a wrong setting.
+create or replace function merino.held_geo(lat double precision, lng double precision, m int) returns jsonb
+language plpgsql immutable parallel safe as $$
+declare
+  la bigint;
+  lo bigint;
+  p bigint[];
+begin
+  if m is null or lat is null or lng is null then return null; end if;
+  if m not in (100, 1000, 5000, 25000) then
+    raise exception 'merino held: precision' using errcode = '22023';
+  end if;
+  la := round(lat * 1000000)::bigint; lo := round(lng * 1000000)::bigint;
+  if not merino.valid_pt(la, lo) then raise exception 'merino held: point' using errcode = '22023'; end if;
+  p := merino.snap(la, lo, m);
+  return jsonb_build_object('type', 'point', 'p', jsonb_build_array(p[1], p[2]), 'prec', m);
+end $$;
+
+-- Ledger subject of one published version. The nonce is random, stands beside the public part while it is public and
+-- is erased with it, so the hash left in the ledger says nothing about what was taken back.
+create or replace function merino.held_subject(kind text, id text, nonce text, body jsonb) returns text
+language sql immutable strict parallel safe as $$
+  select encode(sha256(merino.c14n(jsonb_build_object('t', kind, 'id', id, 'nonce', nonce, 'body', body))), 'hex')
+$$;
