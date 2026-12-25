@@ -374,9 +374,11 @@ own rules, and never the default for a report.
    reader, query or bug in a page can show more than that. Only the owner's
    account may read the held record; the check is made by the server.
 2. **Nothing is public until its owner says so, part by part.** A new record is
-   private. Free text is never published by a switch: the public title and the
-   public account are written separately, because a private account names people
-   and places in passing. Anything left empty stays private.
+   private. The public title is always written separately. Any other text is
+   published only part by part, as written or in other words, with the exact
+   public result shown before it is saved, because a private account names
+   people and places in passing. Anything not chosen stays private, and the
+   public part does not say that it exists.
 3. **Tell the truth about it.** The app says that the operator of the server
    could read a held record, and how long backups keep a deleted one. It never
    calls a held record encrypted or anonymous unless it is.
