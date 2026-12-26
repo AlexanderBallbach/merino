@@ -12,7 +12,9 @@ without naming its author, and what a server is allowed to keep.
    receives will eventually be read by someone hostile: a breach, a subpoena,
    a future owner. Privacy reductions therefore run **on the device, before
    upload**. A server re-checks them (defence in depth) but never relies on
-   keeping a more precise copy secret, because it never has one.
+   keeping a more precise copy secret, because it never has one. The one
+   exception is a held record (section 11), in a realm that offers it, for a
+   person who chose to keep something on their account.
 2. **Custody without identity.** A report can be proven unaltered since
    submission, and its place in the server's history proven, with no name,
    account, device id or IP attached.
@@ -357,3 +359,48 @@ limited per client address. Stopping presence never is.
 snaps, path and polygon reductions, media cleaning, ledger chains). The Python
 engine, the Kotlin client and the Postgres functions each run against the same
 files; an implementation that disagrees with a vector is wrong.
+
+## 11. Held records (opt-in, per realm)
+
+Some things people want to write down are not reports. An account of a death in
+the family, or of something they have told nobody, is first of all for
+themselves, and has to survive a lost phone. A realm may let a signed-in person
+**hold** such a record on the server, and publish as much or as little of it as
+they choose. This departs from principle 1, so it is a separate tier with its
+own rules, and never the default for a report.
+
+1. **Two records, not one with flags.** The held record and its **public part**
+   are stored apart. The public part holds only what was published, so no
+   reader, query or bug in a page can show more than that. Only the owner's
+   account may read the held record; the check is made by the server.
+2. **Nothing is public until its owner says so, part by part.** A new record is
+   private. The public title is always written separately. Any other text is
+   published only part by part, as written or in other words, with the exact
+   public result shown before it is saved, because a private account names
+   people and places in passing. Anything not chosen stays private, and the
+   public part does not say that it exists.
+3. **Tell the truth about it.** The app says that the operator of the server
+   could read a held record, and how long backups keep a deleted one. It never
+   calls a held record encrypted or anonymous unless it is.
+4. **Place.** The held record may carry an exact spot. The public part carries
+   none, or the grid cell (4.2) of the size the owner chose, `block` or
+   coarser and never `exact`. Here the server does the snapping
+   (`merino.held_geo`), since it holds the spot by the owner's choice.
+5. **No link to the person.** The public part carries no account id, and only
+   the day it was published. An owner's held records are not linked to each
+   other or to their reports.
+6. **Custody covers the public part only.** Publishing appends `report`, a
+   change `supersede`, and withdrawing or deleting `delete`. If the public
+   place changes, that is a `delete` and a new `report` (4.7). The subject is
+   `sha256(c14n({t, id, nonce, body}))` (`merino.held_subject`). The nonce is
+   random for each version, published beside the body and erased with it.
+   Saving, changing or deleting something private appends **nothing**: the
+   ledger must not show that a private record exists.
+7. **Taking back is immediate and never rate limited.** Withdrawing deletes the
+   public part and leaves the held record. Deleting the record deletes both.
+8. **Closed practices.** The app asks people to leave out of the public part
+   any teaching, ceremony or place that a community keeps to itself.
+
+A sealed record (written before an outcome is known, opened after) is not part
+of this version. It would add one ledger entry, at the owner's request, for a
+hash of the held record with a nonce that the owner reveals later.

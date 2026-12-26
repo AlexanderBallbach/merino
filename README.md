@@ -6,7 +6,8 @@ them or exactly where they live. First users: **LiftCharge / Storm Spotter**
 and **The Aether Guild** (Atlas + Field Companion).
 
 Rule zero: **everything that leaves the device is public.** Reduction happens
-on the phone; servers re-check and never hold a more precise copy. Expect
+on the phone; servers re-check and never hold a more precise copy,
+except a record a person chose to hold on their account (SPEC 11). Expect
 subpoenas; avoid data brokers. See `SPEC.md`.
 
 | Dir | What |
@@ -17,7 +18,7 @@ subpoenas; avoid data brokers. See `SPEC.md`.
 | `SPEC.md` | The protocol: c14n, grid, keyed rounding, paths, placed-is-immutable, time, media, envelopes, ledger, retention |
 | `python/merino` | Reference engine + SQLite server + stdlib HTTP service + CLI (no dependencies; uses `cryptography` for speed if present) |
 | `kotlin/` | Pure-Kotlin client (JVM/Android): reduction, media cleaning, signing |
-| `sql/merino.sql` | Postgres (>= 13) port: `merino.snap`, `merino.check_geo`, `merino.c14n`, append-only `merino.ledger`. Receipts are signed outside the DB by `merino pg-sign` so the realm key never sits in a dump |
+| `sql/merino.sql` | Postgres (>= 13) port: `merino.snap`, `merino.check_geo`, `merino.c14n`, held records (`merino.held_geo`, `merino.held_subject`), append-only `merino.ledger`. Receipts are signed outside the DB by `merino pg-sign` so the realm key never sits in a dump |
 | `sql/test.py` | Runs `merino.sql` + `pg-sign` against `vectors/` on a throwaway cluster |
 | `vectors/` | Conformance vectors; every implementation tests against them |
 | `tools/gen_vectors.py` | Regenerates `vectors/` from the Python engine |
