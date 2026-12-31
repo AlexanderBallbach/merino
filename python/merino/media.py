@@ -4,7 +4,7 @@ import struct
 # APP0 (JFIF), APP14 (Adobe colour transform), DQT, DHT, DAC, DRI, DNL and every SOFn. Everything else (EXIF, XMP, ICC, COM...) goes.
 JPEG_KEEP = {0xE0, 0xEE, 0xDB, 0xC4, 0xCC, 0xDD, 0xDC} | (set(range(0xC0, 0xD0)) - {0xC8})
 PNG_DROP = {b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"tIME"}
-MP4_BLANK = {b"udta", b"meta"}
+MP4_BLANK = {b"udta", b"meta", b"uuid"}
 MP4_CONTAINERS = {b"moov", b"trak"}
 
 
@@ -72,7 +72,12 @@ def jpeg_clean(b):
 
 
 def jpeg_is_clean(b):
-    return all(_keep(mk) for mk, _, _ in _jpeg_segments(b))
+    """Nothing but the kept segments, and nothing after the end marker: bytes there would travel unseen."""
+    end = 2
+    for mk, _, end in _jpeg_segments(b):
+        if not _keep(mk):
+            return False
+    return end == len(b)
 
 
 def _png_chunks(b):
@@ -96,7 +101,8 @@ def png_clean(b):
 
 
 def png_is_clean(b):
-    return all(t not in PNG_DROP for t, _, _ in _png_chunks(b))
+    chunks = list(_png_chunks(b))
+    return chunks[-1][2] == len(b) and all(t not in PNG_DROP for t, _, _ in chunks)
 
 
 def _boxes(b, start, end):

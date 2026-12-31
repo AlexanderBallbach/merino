@@ -1,5 +1,6 @@
 import hashlib
 import io
+import struct
 import json
 import os
 import random
@@ -145,6 +146,14 @@ class Media(unittest.TestCase):
         self.assertEqual(mime, "image/png")
         self.assertNotIn(b"SECRET", c)
         self.assertTrue(media.is_clean(c, mime))
+        for data, kind in ((media.jpeg_clean(j), "image/jpeg"), (c, "image/png")):
+            self.assertFalse(media.is_clean(data + b"hidden", kind))
+
+    def test_mp4_uuid_box(self):
+        box = lambda t, p: struct.pack(">I4s", 8 + len(p), t) + p
+        v = box(b"ftyp", b"isom0000") + box(b"moov", b"") + box(b"uuid", b"X" * 16 + b"SECRET")
+        self.assertFalse(media.is_clean(v, "video/mp4"))
+        self.assertNotIn(b"SECRET", media.mp4_clean(v))
 
 
 def make_jpeg(color=(1, 2, 3)):
@@ -380,6 +389,19 @@ class Server(ServerBase):
         self.srv.submit(envelope.build("liftcharge", "delete", seed, self.t, body={"scope": "disclosure"}, ref=h))
         self.assertEqual(self.srv.disclosures("liftcharge"), [])
         self.assertEqual(len(self.srv.query("liftcharge")), 1)
+
+    def test_one_address_holds_few_presence_tokens(self):
+        cap = self.srv.realms["liftcharge"].presence_per_net
+        cell = geo.snap(44985072, -93214144, 5000)
+        send = lambda i, ip="203.0.113.9": self.srv.presence("liftcharge", "token-%016d" % i, *cell, ip)
+        for i in range(cap):
+            send(i)
+        send(0)                                  # an update is not a new token
+        with self.assertRaises(envelope.Reject):
+            send(cap)
+        send(cap, "203.0.113.10")
+        self.srv.presence_stop("liftcharge", "token-%016d" % 0)
+        send(cap)
 
     def test_presence_memory_town_mutual(self):
         with self.assertRaises(envelope.Reject):            # a raw fix is refused, not snapped
