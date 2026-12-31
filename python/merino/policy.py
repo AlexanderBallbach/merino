@@ -27,6 +27,7 @@ class Realm:
     # SPEC 4.3a: flags and confirms count only when the realm's host attests that the fh stands for one of its
     # accounts (body "att"). Without a host key the realm refuses every mark (fail closed).
     marks_attested: bool = False
+    presence_per_net: int = 0              # most live presence tokens one address may hold at once; 0 = no cap
 
 
 # --- LiftCharge / Storm Spotter -------------------------------------------------
@@ -85,7 +86,8 @@ LC_RATE = {"submit": (240, 3600), "change": (240, 3600), "media": (480, 3600), "
 LIFTCHARGE = Realm("liftcharge", time_gran=5, body=lc_body, media_max=20_000_000,
                    media_days={"image/jpeg": 30, "image/png": 30, "video/mp4": 14},
                    min_prec={"report": 1, "path": 1, "polygon": 1},
-                   retention_days=90, rate=LC_RATE, presence_live=True, marks_attested=True)
+                   retention_days=90, rate=LC_RATE, presence_live=True, marks_attested=True,
+                   presence_per_net=12)   # phones behind one carrier address share it; one machine can't fill a map
 
 
 # --- Aether Guild Atlas / Field Companion ----------------------------------------

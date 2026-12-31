@@ -497,10 +497,15 @@ class Server:
             raise Reject("presence", "send a town cell centre")
         k = self._ptoken(realm, token)
         self._limit(self.realms[realm], "presence", ident)
+        cap = self.realms[realm].presence_per_net
+        net = hmac.new(self._psecret, net_key(ident).encode(), hashlib.sha256).digest()[:16] if ident else None
         with self.lock:
             self.presence_expire()
+            if cap and net and k not in self._presence and \
+                    sum(v[0] == realm and v[3] == net for v in self._presence.values()) >= cap:
+                raise Reject("rate")
             self._presence.pop(k, None)
-            self._presence[k] = (realm, (lat_e6, lon_e6), self.clock())
+            self._presence[k] = (realm, (lat_e6, lon_e6), self.clock(), net)
         return lat_e6, lon_e6
 
     def presence_stop(self, realm, token):
@@ -517,7 +522,7 @@ class Server:
             self.presence_expire()
             if me not in self._presence or self._presence[me][0] != realm:
                 return []
-            for k, (r, cell, at) in self._presence.items():
+            for k, (r, cell, at, _) in self._presence.items():
                 if r == realm and k != me:
                     n, age = cells.get(cell, (0, None))
                     a = int(now - at)

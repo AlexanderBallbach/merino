@@ -12,7 +12,7 @@ object Media {
 
     private val JPEG_KEEP = setOf(0xE0, 0xEE, 0xDB, 0xC4, 0xCC, 0xDD, 0xDC) + ((0xC0..0xCF).toSet() - 0xC8)
     private val PNG_DROP = setOf("tEXt", "zTXt", "iTXt", "eXIf", "tIME")
-    private val MP4_BLANK = setOf("udta", "meta")
+    private val MP4_BLANK = setOf("udta", "meta", "uuid")
     private val MP4_CONTAINERS = setOf("moov", "trak")
     private const val SCAN = -1
     private val PNG_SIG = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10)
@@ -69,7 +69,7 @@ object Media {
         return out.toByteArray()
     }
 
-    fun jpegIsClean(b: ByteArray) = jpegSegments(b).all { keep(it.first) }
+    fun jpegIsClean(b: ByteArray) = jpegSegments(b).let { s -> (s.lastOrNull()?.third ?: 2) == b.size && s.all { keep(it.first) } }
 
     private fun pngChunks(b: ByteArray): List<Triple<String, Int, Int>> {
         if (sniff(b) != "image/png") throw Error("not a png")
@@ -93,7 +93,7 @@ object Media {
         return out.toByteArray()
     }
 
-    fun pngIsClean(b: ByteArray) = pngChunks(b).none { it.first in PNG_DROP }
+    fun pngIsClean(b: ByteArray) = pngChunks(b).let { c -> c.last().third == b.size && c.none { it.first in PNG_DROP } }
 
     private fun mp4Walk(b: ByteArray, start: Int, end: Int, fix: ByteArray?): Boolean {
         var dirty = false

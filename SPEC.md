@@ -212,7 +212,8 @@ check the hash and then check the bytes are clean; it never rewrites them
   `SOFn`, `SOS` + scan data, `EOI`. Drop every other `APPn` (EXIF, XMP, ICC
   thumbnails, maker notes) and `COM`.
 - PNG: drop `tEXt`, `zTXt`, `iTXt`, `eXIf`, `tIME`.
-- MP4/MOV: every `udta` and `meta` box (top level, in `moov`, in each `trak`)
+- A JPEG with bytes after `EOI`, or a PNG with bytes after `IEND`, is not clean.
+- MP4/MOV: every `udta`, `meta` and `uuid` box (top level, in `moov`, in each `trak`)
   becomes a `free` box of the same size with a zeroed payload, so chunk offsets
   do not move.
 
@@ -349,6 +350,9 @@ each; the receipt returned is the one for the version named.
 | Live presence (opt-in) | `town` cell sent already snapped, in memory only, 15 minutes, then dropped within a minute whether or not anyone asks; visible only to others who are sharing | History, the fix itself |
 | Live tier (opt-in, realm `presence_live`, 4.8) | Display name + `block` cell sent already snapped, heading/speed rounded, or a county the person chose; in memory only, 15 minutes; visible to signed-in people of the realm | History, the fix itself, anything about hidden zones |
 | Access logs | Method, path without query, status | Client IP, query strings |
+
+A realm may also cap how many `town` presence tokens one network address holds
+at once (`liftcharge`: 12), so one machine cannot fill a map with made-up people.
 
 Submitting, changing, media, marks, presence and disclosures are each rate
 limited per client address. Stopping presence never is.
